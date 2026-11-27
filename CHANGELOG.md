@@ -10,6 +10,8 @@ once releases begin (Phase 11).
 
 ### Added
 
-- Phase 0 engineering foundation: `AGENTS.md`, 12 project skills under
-  `.agents/skills/`, architecture/security/workflow/roadmap docs, ADRs,
-  contributing/security/changelog scaffolding, `.gitignore`, `.env.example`.
+- Phase 1 minimal HTTP server: strict-TS Express 5 app with centralized
+  config validation, `/`, `/health`, `/ready`, consistent 404/error
+  responses, helmet secure headers, pino structured logging with secret
+  redaction, SIGTERM/SIGINT graceful shutdown, Vitest unit + integration
+  suites, and `dev`/`build`/`start`/`test`/`typecheck`/`lint` scripts.

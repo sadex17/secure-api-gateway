@@ -1,1 +1,83 @@
-# secure-api-gateway
+# Secure API Gateway (SDX17)
+
+A configurable API gateway that sits between clients and backend services:
+reverse-proxy routing with JWT / API-key auth, Redis-backed rate limiting,
+and secure defaults — built on Node.js LTS + TypeScript.
+
+> **Status: Phase 0 — engineering foundation.** No gateway code exists yet.
+> This repo currently contains the agent contract (`AGENTS.md`), project
+> skills (`.agents/skills/`), architecture docs (`docs/`), and workflow
+> scaffolding. See `docs/roadmap.md` for the phased plan.
+
+## What it will do (roadmap)
+
+- Reverse-proxy routing with SSRF guards and timeouts (Phase 2).
+- JWT authentication (Phase 3) and API-key authentication (Phase 4).
+- Redis-backed rate limiting (Phase 5).
+- IP controls, CORS, body limits, hardened headers (Phase 6).
+- Structured logging, `/health` + `/ready` (Phase 7).
+- Vitest suites, Docker + Compose, GitHub Actions CI, versioned release
+  (Phases 8–11).
+
+## Repository layout
+
+```text
+AGENTS.md                  Engineering contract (read first)
+.agents/skills/*/SKILL.md  12 project skills (progressive disclosure)
+docs/architecture.md       Architecture + Mermaid diagram + stack evaluation
+docs/security-requirements.md  Numbered security requirements
+docs/development-workflow.md   Daily loop, branches, definition of done
+docs/roadmap.md            Phases 0–11 with acceptance criteria
+docs/architecture-decisions/  ADRs (0001 proposes the default stack)
+CONTRIBUTING.md / SECURITY.md / CHANGELOG.md  Contributor and release docs
+.env.example               All runtime config placeholders (no secrets)
+```
+
+## Quickstart (once Phase 1 lands)
+
+```bash
+cp .env.example .env   # never commit .env
+npm ci
+npm run typecheck && npm run lint && npm test
+npm run dev
+curl localhost:3000/health
+```
+
+Today: `npm` scripts do not exist yet — Phase 1 creates them.
+
+## Runtime configuration (planned)
+
+| Variable | Purpose | Default (proposal) |
+|---|---|---|
+| `PORT` | Gateway listen port | `3000` |
+| `LOG_LEVEL` | `debug/info/warn/error` | `info` |
+| `TRUST_PROXY` | Trusted proxy hops/CIDR | `` (trust none) |
+| `UPSTREAMS` | Route → target map (schema in Phase 1) | — (required) |
+| `REDIS_URL` | Redis for rate limiting | — (required Phase 5+) |
+| `JWT_*` | Issuer/audience/keys | — (required Phase 3+) |
+| `API_KEYS_*` | Key store config | — (required Phase 4+) |
+| `BODY_LIMIT` | Max request body | `1mb` |
+| `UPSTREAM_TIMEOUT_MS` | Proxy response timeout | `10000` |
+
+Authoritative list: `.env.example`. Every variable must be documented there
+before code reads it.
+
+## Health endpoints (planned)
+
+- `GET /health` — liveness, answered locally, never proxied.
+- `GET /ready` — readiness incl. Redis/upstream reachability.
+
+## Contributing / security
+
+- Read `AGENTS.md` first, then `CONTRIBUTING.md` and the relevant skill in
+  `.agents/skills/`.
+- Report vulnerabilities per `SECURITY.md` — do not open public issues for
+  suspected weaknesses.
+- License: **TBD — maintainer decision required** (recommendation in the
+  Phase 0 report: MIT). No `LICENSE` file is committed until you approve.
+
+## Links
+
+- Roadmap: `docs/roadmap.md`
+- Architecture: `docs/architecture.md`
+- Decisions: `docs/architecture-decisions/`

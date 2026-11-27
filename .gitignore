@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+build/
+coverage/
+
+# Env & secrets — never commit real credentials
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+*.p12
+
+# Logs
+*.log
+npm-debug.log*
+logs/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Pi sessions (local state, may contain prompts)
+.pi/agent/sessions/

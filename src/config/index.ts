@@ -8,6 +8,13 @@
  * variable named, so the service never runs half-configured (fail fast).
  */
 
+import {
+  ALLOWED_JWT_ALGORITHMS,
+  assertValidPublicKeyPem,
+  type JwtAlgorithm,
+  type JwtConfig,
+} from '../auth/jwt.js';
+import type { RouteAuth } from '../middleware/require-auth.js';
 import { isPrivateIpLiteral } from '../proxy/ssrf-guard.js';
 
 export type NodeEnv = 'development' | 'test' | 'production';
@@ -26,6 +33,8 @@ export interface UpstreamRoute {
   readonly target: string;
   readonly stripPrefix: boolean;
   readonly timeoutMs: number;
+  /** Per-route auth policy. `none` keeps the route public (explicit). */
+  readonly auth: RouteAuth;
 }
 
 export interface GatewayConfig {
@@ -46,6 +55,11 @@ export interface GatewayConfig {
   readonly shutdownTimeoutMs: number;
   /** Ordered proxy route table. Empty = no proxying (health-only gateway). */
   readonly upstreams: readonly UpstreamRoute[];
+  /**
+   * Validated JWT settings, or null when no route uses JWT auth (JWT_* vars
+   * are then ignored). Non-null guarantees a usable key source + claims.
+   */
+  readonly jwt: JwtConfig | null;
   /**
    * Dev-only escape hatch: allow loopback/private/link-local upstream
    * targets. NEVER true in production — it disables the SSRF guard. When
@@ -160,7 +174,7 @@ function parseUpstreamRoute(
   if (typeof entry !== 'object' || entry === null) {
     throw new Error(`Invalid UPSTREAMS: routes[${index}] must be an object`);
   }
-  const { prefix, target, stripPrefix, timeoutMs } = entry as Record<string, unknown>;
+  const { prefix, target, stripPrefix, timeoutMs, auth } = entry as Record<string, unknown>;
 
   const normalizedPrefix = normalizePrefix(prefix, index);
 
@@ -210,7 +224,129 @@ function parseUpstreamRoute(
     target: url.origin,
     stripPrefix: stripPrefix ?? true,
     timeoutMs: routeTimeout,
+    auth: parseRouteAuth(auth, index),
   };
+}
+
+/**
+ * Per-route auth policy. Public-by-default is explicit (`"none"` or
+ * omitted); any other value must be a well-formed jwt policy. Unknown
+ * schemes fail closed — a typo must never silently mean "public".
+ */
+function parseRouteAuth(raw: unknown, index: number): RouteAuth {
+  if (raw === undefined || raw === 'none') {
+    return { scheme: 'none' };
+  }
+  if (raw === 'jwt') {
+    return { scheme: 'jwt', scopes: [] };
+  }
+  if (typeof raw === 'object' && raw !== null) {
+    const { scheme, scopes } = raw as { scheme?: unknown; scopes?: unknown };
+    if (scheme !== 'jwt') {
+      throw new Error(
+        `Invalid UPSTREAMS: routes[${index}].auth.scheme must be "jwt" (got ${JSON.stringify(scheme)})`,
+      );
+    }
+    if (scopes === undefined) {
+      return { scheme: 'jwt', scopes: [] };
+    }
+    if (!Array.isArray(scopes) || !scopes.every((s) => typeof s === 'string' && s !== '')) {
+      throw new Error(`Invalid UPSTREAMS: routes[${index}].auth.scopes must be non-empty strings`);
+    }
+    return { scheme: 'jwt', scopes: [...scopes] };
+  }
+  throw new Error(
+    `Invalid UPSTREAMS: routes[${index}].auth must be "none", "jwt", or {"scheme":"jwt","scopes":[...]}`,
+  );
+}
+
+const DEFAULT_JWT_ALGORITHMS: readonly JwtAlgorithm[] = ['RS256'];
+function isJwtAlgorithm(value: string): value is JwtAlgorithm {
+  return (ALLOWED_JWT_ALGORITHMS as readonly string[]).includes(value);
+}
+
+const DEFAULT_CLOCK_SKEW_SECONDS = 5;
+
+/**
+ * JWT settings are validated ONLY when a route actually requires them.
+ * A gateway with no jwt routes ignores JWT_* entirely (no phantom
+ * failures); a gateway WITH jwt routes fails fast on any gap — a
+ * protected route must never run with half-configured auth.
+ */
+function parseJwt(
+  env: NodeJS.ProcessEnv,
+  jwtRequired: boolean,
+  allowPrivate: boolean,
+): JwtConfig | null {
+  if (!jwtRequired) {
+    return null;
+  }
+  const issuer = (env['JWT_ISSUER'] ?? '').trim();
+  if (issuer === '') {
+    throw new Error('Invalid JWT_ISSUER: required when a route uses JWT auth (non-empty string)');
+  }
+  const audience = (env['JWT_AUDIENCE'] ?? '').trim();
+  if (audience === '') {
+    throw new Error('Invalid JWT_AUDIENCE: required when a route uses JWT auth (non-empty string)');
+  }
+
+  const rawAlgorithms = env['JWT_ALGORITHMS'];
+  const parsedAlgorithms =
+    rawAlgorithms === undefined || rawAlgorithms.trim() === ''
+      ? [...DEFAULT_JWT_ALGORITHMS]
+      : rawAlgorithms.split(',').map((a) => a.trim().toUpperCase());
+  const algorithms: JwtAlgorithm[] = [];
+  for (const alg of parsedAlgorithms) {
+    if (!isJwtAlgorithm(alg)) {
+      throw new Error(
+        `Invalid JWT_ALGORITHMS: ${JSON.stringify(alg)} not supported ` +
+          `(allowed: ${ALLOWED_JWT_ALGORITHMS.join(', ')}; symmetric HS* rejected by design)`,
+      );
+    }
+    algorithms.push(alg);
+  }
+
+  const rawSkew = env['JWT_CLOCK_SKEW_SECONDS'] ?? String(DEFAULT_CLOCK_SKEW_SECONDS);
+  if (!/^\d+$/.test(rawSkew.trim())) {
+    throw new Error('Invalid JWT_CLOCK_SKEW_SECONDS: must be a non-negative integer (seconds)');
+  }
+  const clockSkewSeconds = Number(rawSkew);
+
+  const rawJwksUri = (env['JWT_JWKS_URI'] ?? '').trim();
+  const rawPublicKey = env['JWT_PUBLIC_KEY'] ?? '';
+  if (rawJwksUri === '' && rawPublicKey.trim() === '') {
+    throw new Error(
+      'Invalid JWT configuration: set JWT_JWKS_URI or JWT_PUBLIC_KEY when a route uses JWT auth',
+    );
+  }
+  let jwksUri: string | undefined;
+  if (rawJwksUri !== '') {
+    let url: URL;
+    try {
+      url = new URL(rawJwksUri);
+    } catch {
+      throw new Error('Invalid JWT_JWKS_URI: not a valid URL');
+    }
+    // Key delivery over plaintext HTTP invites key injection — require TLS
+    // except in local dev (where loopback stubs are the norm).
+    if (url.protocol !== 'https:' && !(allowPrivate && url.protocol === 'http:')) {
+      throw new Error('Invalid JWT_JWKS_URI: must use https (http allowed only with ALLOW_PRIVATE_UPSTREAMS=true)');
+    }
+    if (!allowPrivate && isPrivateIpLiteral(url.hostname)) {
+      throw new Error(
+        'Invalid JWT_JWKS_URI: resolves to a private address ' +
+          '(set ALLOW_PRIVATE_UPSTREAMS=true for local development only)',
+      );
+    }
+    jwksUri = url.toString();
+  }
+  let publicKeyPem: string | undefined;
+  if (rawPublicKey.trim() !== '') {
+    // Env-provided PEMs arrive with escaped newlines: decode them first.
+    publicKeyPem = rawPublicKey.replace(/\\n/g, '\n');
+    assertValidPublicKeyPem(publicKeyPem);
+  }
+  return { issuer, audience, algorithms, clockSkewSeconds, jwksUri, publicKeyPem };
 }
 
 /**
@@ -262,6 +398,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
   );
   const allowPrivateUpstreams =
     (env['ALLOW_PRIVATE_UPSTREAMS'] ?? '').trim().toLowerCase() === 'true';
+  const upstreams = parseUpstreamTable(env['UPSTREAMS'], upstreamTimeoutMs, allowPrivateUpstreams);
+  const jwtRequired = upstreams.some((route) => route.auth.scheme === 'jwt');
   const config: GatewayConfig = {
     env: parseEnum('NODE_ENV', env['NODE_ENV'], ['development', 'test', 'production'] as const, DEFAULTS.env),
     port: parsePort(env['PORT']),
@@ -270,7 +408,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     bodyLimit: parseBodyLimit(env['BODY_LIMIT']),
     upstreamTimeoutMs,
     shutdownTimeoutMs: parsePositiveInt('SHUTDOWN_TIMEOUT_MS', env['SHUTDOWN_TIMEOUT_MS'], DEFAULTS.shutdownTimeoutMs),
-    upstreams: parseUpstreamTable(env['UPSTREAMS'], upstreamTimeoutMs, allowPrivateUpstreams),
+    upstreams,
+    jwt: parseJwt(env, jwtRequired, allowPrivateUpstreams),
     allowPrivateUpstreams,
   };
   return Object.freeze(config);

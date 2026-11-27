@@ -16,7 +16,9 @@
  */
 
 import { lookup } from 'node:dns/promises';
-import type { UpstreamRoute } from '../config/index.js';
+
+/** Anything with a destination URL: upstream routes, JWKS endpoints, ... */
+type ExternalTarget = { readonly target: string };
 
 /** Literal-IP check: true for loopback, private, link-local, and odd ranges. */
 export function isPrivateIpLiteral(host: string): boolean {
@@ -77,19 +79,19 @@ function isPrivateIPv6(host: string): boolean {
  * caller must log a warning in that case.
  */
 export async function checkUpstreamHosts(
-  upstreams: readonly UpstreamRoute[],
+  targets: readonly ExternalTarget[],
   opts: { allowPrivate: boolean },
 ): Promise<void> {
   if (opts.allowPrivate) {
     return;
   }
-  for (const route of upstreams) {
+  for (const route of targets) {
     const hostname = new URL(route.target).hostname;
     if (isPrivateIpLiteral(hostname)) {
       // Belt and suspenders: config validation already rejects these, but
       // hostnames can hide behind case tricks — re-check the parsed form.
       throw new Error(
-        `Unsafe upstream target ${route.target}: resolves to a private address ` +
+        `Unsafe target ${route.target}: resolves to a private address ` +
           `(set ALLOW_PRIVATE_UPSTREAMS=true for local development only)`,
       );
     }
@@ -98,13 +100,13 @@ export async function checkUpstreamHosts(
       addresses = await lookup(hostname, { all: true });
     } catch {
       throw new Error(
-        `Unsafe upstream target ${route.target}: cannot resolve host ${JSON.stringify(hostname)} (fail closed)`,
+        `Unsafe target ${route.target}: cannot resolve host ${JSON.stringify(hostname)} (fail closed)`,
       );
     }
     const privateHit = addresses.find((a) => isPrivateIpLiteral(a.address));
     if (privateHit !== undefined) {
       throw new Error(
-        `Unsafe upstream target ${route.target}: host ${JSON.stringify(hostname)} ` +
+        `Unsafe target ${route.target}: host ${JSON.stringify(hostname)} ` +
           `resolves to private address ${privateHit.address} ` +
           `(set ALLOW_PRIVATE_UPSTREAMS=true for local development only)`,
       );

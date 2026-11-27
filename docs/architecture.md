@@ -89,11 +89,13 @@ a specific pin is safe.
 - Shutdown: `SIGTERM`/`SIGINT` → stop accepting → drain (timeout) → close
   upstreams/Redis → exit. Health vs readiness split supports orchestrators.
 
-## 7. Authentication architecture (Phase 3–4 preview)
+## 7. Authentication architecture (Phase 3 implemented; API keys Phase 4)
 
-- Pluggable `authenticate(req)` returning a principal `{ sub, scopes }` or
-  throwing `401/403`. Route table declares which scheme(s) each route needs.
-- JWT path: JWKS fetch with cache + static-key fallback, all from config.
+- Per-route `auth` policy (`none` explicit default, `jwt` + optional scopes);
+  `requireAuth` runs before proxying, failures become 401/403 via
+  `GatewayError`, principal `{ sub, scopes, issuer }` on `req.principal`.
+- JWT path (done): JWKS (cached + rate-limited) preferred, else single static
+  PEM; asymmetric-only algs, explicit clock skew. See ADR 0004.
 - API-key path: hashed store (config/secret backend in later phases),
   timing-safe compare, per-key route scopes, revocation list.
 - Auth always runs before rate limiting and proxying so unauthenticated

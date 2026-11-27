@@ -55,7 +55,10 @@ Today: `npm` scripts do not exist yet — Phase 1 creates them.
 | `UPSTREAMS` | Route table JSON: `{"routes":[{"prefix":"/api","target":"http://…"}]}`. Prefix match, optional `stripPrefix` (default `true`), optional per-route `timeoutMs`. Targets: http(s), no credentials, no private IPs unless override. | `` (no proxying) |
 | `ALLOW_PRIVATE_UPSTREAMS` | Dev-only SSRF-guard override (`true` = allow loopback/private targets, logs warning). Never in production. | `false` |
 | `REDIS_URL` | Redis for rate limiting | — (required Phase 5+) |
-| `JWT_*` | Issuer/audience/keys | — (required Phase 3+) |
+| `JWT_ISSUER` / `JWT_AUDIENCE` | Required when a route uses `auth: "jwt"`; verified on every token. Ignored otherwise. | — |
+| `JWT_ALGORITHMS` | CSV allow-list, asymmetric only (`RS256` default; `RS384/512`, `ES256/384/512`). `HS*`/`none` always rejected. | `RS256` |
+| `JWT_CLOCK_SKEW_SECONDS` | Leeway for `exp`/`nbf`, explicit and small. | `5` |
+| `JWT_JWKS_URI` / `JWT_PUBLIC_KEY` | Key source (JWKS preferred; static PEM with `\n` newlines). One required when JWT is used. JWKS needs https (http only with the dev override). | — |
 | `API_KEYS_*` | Key store config | — (required Phase 4+) |
 | `BODY_LIMIT` | Max request body | `1mb` |
 | `UPSTREAM_TIMEOUT_MS` | Proxy response timeout | `10000` |

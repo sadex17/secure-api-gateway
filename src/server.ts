@@ -99,7 +99,13 @@ export async function startServer(): Promise<{ server: Server; logger: Logger }>
       'ALLOW_PRIVATE_UPSTREAMS=true: SSRF guard disabled. Local development only — never in production.',
     );
   } else {
-    await checkUpstreamHosts(config.upstreams, { allowPrivate: config.allowPrivateUpstreams });
+    // Every external destination — upstream targets AND the JWKS endpoint —
+  // is DNS-checked before the port opens (fail closed).
+  const externalTargets = [
+    ...config.upstreams.map((route) => ({ target: route.target })),
+    ...(config.jwt?.jwksUri !== undefined ? [{ target: config.jwt.jwksUri }] : []),
+  ];
+  await checkUpstreamHosts(externalTargets, { allowPrivate: config.allowPrivateUpstreams });
   }
 
   const app = createApp({ config, logger });

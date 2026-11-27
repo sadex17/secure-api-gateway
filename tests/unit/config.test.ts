@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { loadConfig, parseTrustProxy } from '../../src/config/index.js';
 
@@ -166,5 +167,119 @@ describe('parseTrustProxy', () => {
   it('passes Express subnet/name syntax through untouched', () => {
     expect(parseTrustProxy('loopback')).toBe('loopback');
     expect(parseTrustProxy('10.0.0.0/8')).toBe('10.0.0.0/8');
+  });
+});
+
+describe('loadConfig route auth + JWT settings', () => {
+  const publicTarget = 'http://203.0.113.10:4000';
+  const { publicKey: testPublicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const TEST_PUBLIC_PEM: string = testPublicKey.export({ format: 'pem', type: 'spki' });
+
+  function jwtEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+    return {
+      JWT_ISSUER: 'https://issuer.test',
+      JWT_AUDIENCE: 'gateway-test',
+      JWT_PUBLIC_KEY: TEST_PUBLIC_PEM,
+      ...extra,
+    };
+  }
+
+  it('defaults routes to public and ignores JWT_* when no route needs JWT', () => {
+    const config = loadConfig({
+      UPSTREAMS: JSON.stringify({ routes: [{ prefix: '/api', target: publicTarget }] }),
+      JWT_ISSUER: 'garbage that would otherwise fail',
+    });
+    expect(config.upstreams[0]?.auth).toEqual({ scheme: 'none' });
+    expect(config.jwt).toBeNull();
+  });
+
+  it.each([[undefined], ['none']])('treats auth=%s as public', (auth) => {
+    const route: Record<string, unknown> = { prefix: '/api', target: publicTarget };
+    if (auth !== undefined) {
+      route['auth'] = auth;
+    }
+    const config = loadConfig({ UPSTREAMS: JSON.stringify({ routes: [route] }) });
+    expect(config.upstreams[0]?.auth).toEqual({ scheme: 'none' });
+  });
+
+  it('parses jwt shorthand and scoped object policies', () => {
+    const config = loadConfig({
+      ...jwtEnv(),
+      UPSTREAMS: JSON.stringify({
+        routes: [
+          { prefix: '/a', target: publicTarget, auth: 'jwt' },
+          { prefix: '/b', target: publicTarget, auth: { scheme: 'jwt', scopes: ['admin', 'read'] } },
+        ],
+      }),
+    });
+    expect(config.upstreams[0]?.auth).toEqual({ scheme: 'jwt', scopes: [] });
+    expect(config.upstreams[1]?.auth).toEqual({ scheme: 'jwt', scopes: ['admin', 'read'] });
+  });
+
+  it.each([
+    ['unknown scheme string', 'oauth2'],
+    ['unknown scheme object', { scheme: 'oauth2' }],
+    ['numeric', 42],
+    ['scopes not an array', { scheme: 'jwt', scopes: 'admin' }],
+    ['empty scope string', { scheme: 'jwt', scopes: [''] }],
+  ])('rejects auth policy %s (typos must never mean public)', (_label, auth) => {
+    expect(() =>
+      loadConfig({
+        UPSTREAMS: JSON.stringify({ routes: [{ prefix: '/api', target: publicTarget, auth }] }),
+      }),
+    ).toThrow(/UPSTREAMS/);
+  });
+
+  it('requires issuer, audience, and a key source when JWT is needed', () => {
+    const route = JSON.stringify({ routes: [{ prefix: '/api', target: publicTarget, auth: 'jwt' }] });
+    expect(() => loadConfig({ UPSTREAMS: route })).toThrow(/JWT_ISSUER/);
+    expect(() => loadConfig({ UPSTREAMS: route, JWT_ISSUER: 'https://i.test' })).toThrow(/JWT_AUDIENCE/);
+    expect(() =>
+      loadConfig({ UPSTREAMS: route, JWT_ISSUER: 'https://i.test', JWT_AUDIENCE: 'g' }),
+    ).toThrow(/JWT_JWKS_URI|JWT_PUBLIC_KEY/);
+  });
+
+  it('rejects symmetric algorithms by design', () => {
+    expect(() =>
+      loadConfig({
+        ...jwtEnv({ JWT_ALGORITHMS: 'HS256' }),
+        UPSTREAMS: JSON.stringify({ routes: [{ prefix: '/api', target: publicTarget, auth: 'jwt' }] }),
+      }),
+    ).toThrow(/JWT_ALGORITHMS/);
+  });
+
+  it('accepts an allow-listed algorithm set and custom skew', () => {
+    const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const pem: string = publicKey.export({ format: 'pem', type: 'spki' }).replace(/\n/g, '\\n');
+    const config = loadConfig({
+      JWT_ISSUER: 'https://i.test',
+      JWT_AUDIENCE: 'g',
+      JWT_ALGORITHMS: 'rs256, es256',
+      JWT_CLOCK_SKEW_SECONDS: '10',
+      JWT_PUBLIC_KEY: pem,
+      UPSTREAMS: JSON.stringify({ routes: [{ prefix: '/api', target: publicTarget, auth: 'jwt' }] }),
+    });
+    expect(config.jwt?.algorithms).toEqual(['RS256', 'ES256']);
+    expect(config.jwt?.clockSkewSeconds).toBe(10);
+  });
+
+  it('requires https JWKS except in local dev', () => {
+    expect(() =>
+      loadConfig({
+        JWT_ISSUER: 'https://i.test',
+        JWT_AUDIENCE: 'g',
+        JWT_JWKS_URI: 'http://auth.example.com/.well-known/jwks.json',
+        UPSTREAMS: JSON.stringify({ routes: [{ prefix: '/api', target: publicTarget, auth: 'jwt' }] }),
+      }),
+    ).toThrow(/https/);
+    expect(() =>
+      loadConfig({
+        ALLOW_PRIVATE_UPSTREAMS: 'true',
+        JWT_ISSUER: 'https://i.test',
+        JWT_AUDIENCE: 'g',
+        JWT_JWKS_URI: 'http://127.0.0.1:4444/.well-known/jwks.json',
+        UPSTREAMS: JSON.stringify({ routes: [{ prefix: '/api', target: publicTarget, auth: 'jwt' }] }),
+      }),
+    ).not.toThrow();
   });
 });

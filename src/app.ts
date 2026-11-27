@@ -2,6 +2,8 @@ import express from 'express';
 import type { Express, Request, Response } from 'express';
 import helmet from 'helmet';
 import { parseTrustProxy, type GatewayConfig } from './config/index.js';
+import { createJwtVerifier, type JwtVerifier } from './auth/jwt.js';
+import { requireAuth } from './middleware/require-auth.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
 import { requestId } from './middleware/request-id.js';
 import { requestLogger } from './middleware/request-logger.js';
@@ -59,11 +61,17 @@ export function createApp(options: CreateAppOptions): Express {
 
   app.use(createHealthRouter());
 
-  // One middleware per configured route, in order — first matching prefix
-  // wins. Targets are config-only (validated in loadConfig + startup DNS
-  // check); client input never influences the destination.
+  // Verifier is built once: the JWKS client keeps its cache/rate limiter.
+  // Null when no route uses JWT — requireAuth then throws at wiring time
+  // rather than letting a protected route degrade to public.
+  const verifier: JwtVerifier | null =
+    config.jwt !== null ? createJwtVerifier(config.jwt, logger) : null;
+
+  // One auth + proxy pair per configured route, in order — first matching
+  // prefix wins. Auth runs BEFORE proxying: denied requests never touch an
+  // upstream (targets stay config-only; client input never influences them).
   for (const route of config.upstreams) {
-    app.use(route.prefix, createUpstreamProxy(route, logger));
+    app.use(route.prefix, requireAuth(route.auth, verifier, route.prefix), createUpstreamProxy(route, logger));
   }
 
   // 404 for everything unmatched, then the single error-shaping middleware.

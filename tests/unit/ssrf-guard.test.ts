@@ -3,7 +3,7 @@ import { checkUpstreamHosts, isPrivateIpLiteral } from '../../src/proxy/ssrf-gua
 import type { UpstreamRoute } from '../../src/config/index.js';
 
 function route(target: string): UpstreamRoute {
-  return { prefix: '/api', target, stripPrefix: true, timeoutMs: 1000 };
+  return { prefix: '/api', target, stripPrefix: true, timeoutMs: 1000, auth: { scheme: 'none' } };
 }
 
 describe('isPrivateIpLiteral', () => {

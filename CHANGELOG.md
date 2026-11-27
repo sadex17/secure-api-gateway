@@ -10,6 +10,11 @@ once releases begin (Phase 11).
 
 ### Added
 
+- Phase 3 JWT authentication: per-route `auth` policies (`none`/`jwt` +
+  required scopes), JWKS (cached, rate-limited) or static-PEM key sources,
+  asymmetric-only algorithms, explicit clock skew, 401/403 mapping with
+  generic messages, auth-before-proxy wiring, and JWKS integration tests.
+
 - Phase 2 reverse proxy: config-driven `UPSTREAMS` route table with prefix
   routing, strip/preserve path rewrite, per-route timeouts, SSRF guard
   (literal-IP block + startup DNS check, `ALLOW_PRIVATE_UPSTREAMS` dev

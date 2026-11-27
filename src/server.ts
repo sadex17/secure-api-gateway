@@ -2,6 +2,7 @@ import type { Server } from 'node:http';
 import type { Socket } from 'node:net';
 import { createApp } from './app.js';
 import { loadConfig } from './config/index.js';
+import { checkUpstreamHosts } from './proxy/ssrf-guard.js';
 import { createLogger, type Logger } from './utils/logger.js';
 
 export interface ShutdownOptions {
@@ -85,11 +86,22 @@ export function setupGracefulShutdown(
   return (signal = 'manual') => shutdown(signal);
 }
 
-/** Wire config → logger → app → listen. Throws on invalid config (fail fast). */
-export function startServer(): { server: Server; logger: Logger } {
+/** Wire config → safety checks → logger → app → listen. Async because the
+ * upstream-host DNS check (SSRF layer 2) runs before the port opens. Throws
+ * on invalid config or unsafe upstreams (fail fast). */
+export async function startServer(): Promise<{ server: Server; logger: Logger }> {
   // The ONLY process.env read outside tests — config module owns the rest.
   const config = loadConfig();
   const logger = createLogger(config.logLevel);
+
+  if (config.allowPrivateUpstreams) {
+    logger.warn(
+      'ALLOW_PRIVATE_UPSTREAMS=true: SSRF guard disabled. Local development only — never in production.',
+    );
+  } else {
+    await checkUpstreamHosts(config.upstreams, { allowPrivate: config.allowPrivateUpstreams });
+  }
+
   const app = createApp({ config, logger });
 
   const server = app.listen(config.port, () => {

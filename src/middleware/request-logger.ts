@@ -19,6 +19,7 @@ export function requestLogger(logger: AccessLogger) {
           path: req.path,
           status: res.statusCode,
           durationMs: Date.now() - startedAt,
+          requestId: req.id,
         },
         'request completed',
       );

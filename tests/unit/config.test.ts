@@ -65,6 +65,93 @@ describe('loadConfig', () => {
   );
 });
 
+describe('loadConfig UPSTREAMS route table', () => {
+  const publicTarget = 'http://203.0.113.10:4000';
+
+  it('defaults to an empty route table when UPSTREAMS is unset', () => {
+    expect(loadConfig({}).upstreams).toEqual([]);
+    expect(loadConfig({}).allowPrivateUpstreams).toBe(false);
+  });
+
+  it('parses a multi-route table with per-route defaults', () => {
+    const config = loadConfig({
+      UPSTREAMS: JSON.stringify({
+        routes: [
+          { prefix: '/api', target: 'https://example.com/api/v1' },
+          { prefix: '/legacy', target: publicTarget, stripPrefix: false, timeoutMs: 2000 },
+        ],
+      }),
+    });
+    expect(config.upstreams).toHaveLength(2);
+    expect(config.upstreams[0]).toMatchObject({
+      prefix: '/api',
+      target: 'https://example.com', // normalized to origin: path dropped
+      stripPrefix: true,
+      timeoutMs: 10_000, // falls back to UPSTREAM_TIMEOUT_MS
+    });
+    expect(config.upstreams[1]).toMatchObject({
+      prefix: '/legacy',
+      target: publicTarget,
+      stripPrefix: false,
+      timeoutMs: 2000,
+    });
+  });
+
+  it('normalizes trailing slashes so "/api/" and "/api" behave identically', () => {
+    const config = loadConfig({
+      UPSTREAMS: JSON.stringify({ routes: [{ prefix: '/api/', target: publicTarget }] }),
+    });
+    expect(config.upstreams[0]?.prefix).toBe('/api');
+  });
+
+  it.each([['not json'], ['[]'], ['{"routes":[]}'], ['{"routes":{}}'], ['{"nope":1}']])(
+    'rejects malformed UPSTREAMS=%s by naming the variable',
+    (raw) => {
+      expect(() => loadConfig({ UPSTREAMS: raw })).toThrow(/UPSTREAMS/);
+    },
+  );
+
+  it('rejects routes with bad prefix, scheme, credentials, or duplicates', () => {
+    const bad: unknown[] = [
+      { prefix: 'api', target: publicTarget }, // missing leading slash
+      { prefix: '/api', target: 'ftp://example.com' },
+      { prefix: '/api', target: 'http://user:pass@example.com' },
+      { prefix: '/api', target: 'not-a-url' },
+      { prefix: '/api', target: publicTarget },
+      { prefix: '/api', target: 'http://203.0.113.11:4000' }, // duplicate prefix
+    ];
+    expect(() => loadConfig({ UPSTREAMS: JSON.stringify({ routes: bad }) })).toThrow(/UPSTREAMS/);
+  });
+
+  it.each([
+    ['loopback', 'http://127.0.0.1:4000'],
+    ['localhost name', 'http://localhost:4000'],
+    ['private 10/8', 'http://10.1.2.3:4000'],
+    ['private 192.168/16', 'http://192.168.1.1:4000'],
+    ['link-local/metadata', 'http://169.254.169.254/'],
+    ['ipv6 loopback', 'http://[::1]:4000'],
+  ])('blocks %s targets by default (SSRF layer 1)', (_label, target) => {
+    expect(() =>
+      loadConfig({ UPSTREAMS: JSON.stringify({ routes: [{ prefix: '/api', target }] }) }),
+    ).toThrow(/UPSTREAMS/);
+  });
+
+  it('permits private targets only with the explicit dev override', () => {
+    const config = loadConfig({
+      ALLOW_PRIVATE_UPSTREAMS: 'true',
+      UPSTREAMS: JSON.stringify({ routes: [{ prefix: '/api', target: 'http://127.0.0.1:4000' }] }),
+    });
+    expect(config.allowPrivateUpstreams).toBe(true);
+    expect(config.upstreams[0]?.target).toBe('http://127.0.0.1:4000');
+  });
+
+  it('treats ALLOW_PRIVATE_UPSTREAMS strictly: only "true" (any case) opts in', () => {
+    expect(loadConfig({ ALLOW_PRIVATE_UPSTREAMS: '1' }).allowPrivateUpstreams).toBe(false);
+    expect(loadConfig({ ALLOW_PRIVATE_UPSTREAMS: 'yes' }).allowPrivateUpstreams).toBe(false);
+    expect(loadConfig({ ALLOW_PRIVATE_UPSTREAMS: 'TRUE' }).allowPrivateUpstreams).toBe(true);
+  });
+});
+
 describe('parseTrustProxy', () => {
   it('trusts nothing by default (secure default against header spoofing)', () => {
     expect(parseTrustProxy('')).toBe(false);

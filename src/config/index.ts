@@ -2,14 +2,31 @@
  * Centralized runtime configuration.
  *
  * Why this module exists: every runtime value the gateway needs (port, log
- * level, limits, timeouts) is read from environment variables HERE and
- * nowhere else. Business logic imports the frozen `GatewayConfig` object.
- * Invalid config aborts startup with the offending variable named, so the
- * service never runs half-configured (fail fast).
+ * level, limits, timeouts, upstream routes) is read from environment
+ * variables HERE and nowhere else. Business logic imports the frozen
+ * `GatewayConfig` object. Invalid config aborts startup with the offending
+ * variable named, so the service never runs half-configured (fail fast).
  */
+
+import { isPrivateIpLiteral } from '../proxy/ssrf-guard.js';
 
 export type NodeEnv = 'development' | 'test' | 'production';
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+
+/**
+ * One proxy route. First matching prefix wins (routes are matched in order).
+ * `prefix` is an Express mount path (segment-aware: "/api" matches
+ * "/api/users" but NOT "/apix"). `stripPrefix` (default true) removes the
+ * prefix before forwarding, so clients see "/api/users" while the upstream
+ * sees "/users". `timeoutMs` overrides the global upstream budget.
+ */
+export interface UpstreamRoute {
+  readonly prefix: string;
+  /** Validated "http(s)://host[:port]" with no credentials. */
+  readonly target: string;
+  readonly stripPrefix: boolean;
+  readonly timeoutMs: number;
+}
 
 export interface GatewayConfig {
   readonly env: NodeEnv;
@@ -23,10 +40,19 @@ export interface GatewayConfig {
   readonly trustProxy: string;
   /** express.json() body limit, e.g. "1mb". */
   readonly bodyLimit: string;
-  /** Upstream response timeout budget in ms (enforced from Phase 2). */
+  /** Default upstream response budget in ms (per-route override possible). */
   readonly upstreamTimeoutMs: number;
   /** Graceful-shutdown drain budget in ms. */
   readonly shutdownTimeoutMs: number;
+  /** Ordered proxy route table. Empty = no proxying (health-only gateway). */
+  readonly upstreams: readonly UpstreamRoute[];
+  /**
+   * Dev-only escape hatch: allow loopback/private/link-local upstream
+   * targets. NEVER true in production — it disables the SSRF guard. When
+   * true, startup logs a warning; when false (default), private targets are
+   * rejected and non-literal hostnames are DNS-checked at startup.
+   */
+  readonly allowPrivateUpstreams: boolean;
 }
 
 const DEFAULTS = {
@@ -37,6 +63,7 @@ const DEFAULTS = {
   bodyLimit: '1mb',
   upstreamTimeoutMs: 10_000,
   shutdownTimeoutMs: 10_000,
+  allowPrivateUpstreams: false,
 } as const;
 
 /** express.json() accepts byte strings like "1mb" — accept the same shape. */
@@ -93,9 +120,10 @@ function parseBodyLimit(raw: string | undefined): string {
 
 /**
  * Convert the raw TRUST_PROXY string into the value Express expects.
- * Empty/whitespace means "trust nothing" (secure default). A bare number
- * means "trust that many hops" (e.g. "1" behind one load balancer).
- * Anything else passes through as Express subnet/name syntax.
+ * Empty/whitespace means "trust nothing" (secure default against header
+ * spoofing). A bare number means "trust that many hops" (e.g. "1" behind
+ * one load balancer). Anything else passes through as Express subnet/name
+ * syntax.
  */
 export function parseTrustProxy(raw: string): boolean | number | string {
   const value = raw.trim();
@@ -111,6 +139,115 @@ export function parseTrustProxy(raw: string): boolean | number | string {
   return value;
 }
 
+function normalizePrefix(raw: unknown, index: number): string {
+  if (typeof raw !== 'string' || !raw.startsWith('/')) {
+    throw new Error(`Invalid UPSTREAMS: routes[${index}].prefix must be a path starting with "/"`);
+  }
+  // Strip trailing slashes so "/api/" and "/api" behave identically.
+  const normalized = raw.replace(/\/+$/, '') || '/';
+  if (normalized.includes('?') || normalized.includes('#')) {
+    throw new Error(`Invalid UPSTREAMS: routes[${index}].prefix must not contain query or fragment`);
+  }
+  return normalized;
+}
+
+function parseUpstreamRoute(
+  entry: unknown,
+  index: number,
+  fallbackTimeoutMs: number,
+  allowPrivate: boolean,
+): UpstreamRoute {
+  if (typeof entry !== 'object' || entry === null) {
+    throw new Error(`Invalid UPSTREAMS: routes[${index}] must be an object`);
+  }
+  const { prefix, target, stripPrefix, timeoutMs } = entry as Record<string, unknown>;
+
+  const normalizedPrefix = normalizePrefix(prefix, index);
+
+  if (typeof target !== 'string') {
+    throw new Error(`Invalid UPSTREAMS: routes[${index}].target must be a URL string`);
+  }
+  let url: URL;
+  try {
+    url = new URL(target);
+  } catch {
+    throw new Error(`Invalid UPSTREAMS: routes[${index}].target is not a valid URL`);
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error(
+      `Invalid UPSTREAMS: routes[${index}].target must use http(s), got ${url.protocol}`,
+    );
+  }
+  if (url.username !== '' || url.password !== '') {
+    throw new Error(`Invalid UPSTREAMS: routes[${index}].target must not contain credentials`);
+  }
+  // Literal private/loopback IPs are rejected here (sync). Hostnames are
+  // DNS-checked at startup in server.ts — see ssrf-guard.ts for why the
+  // check is split across two layers.
+  if (!allowPrivate && isPrivateIpLiteral(url.hostname)) {
+    throw new Error(
+      `Invalid UPSTREAMS: routes[${index}].target resolves to a private address ` +
+        `(set ALLOW_PRIVATE_UPSTREAMS=true for local development only)`,
+    );
+  }
+
+  if (stripPrefix !== undefined && typeof stripPrefix !== 'boolean') {
+    throw new Error(`Invalid UPSTREAMS: routes[${index}].stripPrefix must be a boolean`);
+  }
+  let routeTimeout = fallbackTimeoutMs;
+  if (timeoutMs !== undefined) {
+    if (typeof timeoutMs !== 'number' || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
+      throw new Error(
+        `Invalid UPSTREAMS: routes[${index}].timeoutMs must be a positive integer (ms)`,
+      );
+    }
+    routeTimeout = timeoutMs;
+  }
+
+  return {
+    prefix: normalizedPrefix,
+    // Normalized origin: scheme + host + explicit port, no path/query.
+    target: url.origin,
+    stripPrefix: stripPrefix ?? true,
+    timeoutMs: routeTimeout,
+  };
+}
+
+/**
+ * Parse the UPSTREAMS route table. Throws naming the variable and route.
+ */
+function parseUpstreamTable(
+  raw: string | undefined,
+  fallbackTimeoutMs: number,
+  allowPrivate: boolean,
+): readonly UpstreamRoute[] {
+  if (raw === undefined || raw.trim() === '') {
+    return [];
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('Invalid UPSTREAMS: must be JSON like {"routes":[{"prefix":"/api","target":"http://host:4000"}]}');
+  }
+  if (typeof parsed !== 'object' || parsed === null || !Array.isArray((parsed as { routes?: unknown }).routes)) {
+    throw new Error('Invalid UPSTREAMS: must be an object with a "routes" array');
+  }
+  const routes = (parsed as { routes: unknown[] }).routes;
+  if (routes.length === 0) {
+    throw new Error('Invalid UPSTREAMS: "routes" must contain at least one route');
+  }
+  const seen = new Set<string>();
+  return routes.map((entry, index) => {
+    const route = parseUpstreamRoute(entry, index, fallbackTimeoutMs, allowPrivate);
+    if (seen.has(route.prefix)) {
+      throw new Error(`Invalid UPSTREAMS: duplicate prefix ${JSON.stringify(route.prefix)}`);
+    }
+    seen.add(route.prefix);
+    return route;
+  });
+}
+
 /**
  * Load and validate config. Accepts an explicit env mapping (default:
  * process.env) so tests can pass fake environments without mutating globals.
@@ -118,14 +255,23 @@ export function parseTrustProxy(raw: string): boolean | number | string {
  * caller decides what is safe to print (and secrets must never be printed).
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig {
+  const upstreamTimeoutMs = parsePositiveInt(
+    'UPSTREAM_TIMEOUT_MS',
+    env['UPSTREAM_TIMEOUT_MS'],
+    DEFAULTS.upstreamTimeoutMs,
+  );
+  const allowPrivateUpstreams =
+    (env['ALLOW_PRIVATE_UPSTREAMS'] ?? '').trim().toLowerCase() === 'true';
   const config: GatewayConfig = {
     env: parseEnum('NODE_ENV', env['NODE_ENV'], ['development', 'test', 'production'] as const, DEFAULTS.env),
     port: parsePort(env['PORT']),
     logLevel: parseEnum('LOG_LEVEL', env['LOG_LEVEL'], ['debug', 'info', 'warn', 'error'] as const, DEFAULTS.logLevel),
     trustProxy: (env['TRUST_PROXY'] ?? DEFAULTS.trustProxy).trim(),
     bodyLimit: parseBodyLimit(env['BODY_LIMIT']),
-    upstreamTimeoutMs: parsePositiveInt('UPSTREAM_TIMEOUT_MS', env['UPSTREAM_TIMEOUT_MS'], DEFAULTS.upstreamTimeoutMs),
+    upstreamTimeoutMs,
     shutdownTimeoutMs: parsePositiveInt('SHUTDOWN_TIMEOUT_MS', env['SHUTDOWN_TIMEOUT_MS'], DEFAULTS.shutdownTimeoutMs),
+    upstreams: parseUpstreamTable(env['UPSTREAMS'], upstreamTimeoutMs, allowPrivateUpstreams),
+    allowPrivateUpstreams,
   };
   return Object.freeze(config);
 }

@@ -52,7 +52,8 @@ Today: `npm` scripts do not exist yet — Phase 1 creates them.
 | `PORT` | Gateway listen port | `3000` |
 | `LOG_LEVEL` | `debug/info/warn/error` | `info` |
 | `TRUST_PROXY` | Trusted proxy hops/CIDR | `` (trust none) |
-| `UPSTREAMS` | Route → target map (schema in Phase 1) | — (required) |
+| `UPSTREAMS` | Route table JSON: `{"routes":[{"prefix":"/api","target":"http://…"}]}`. Prefix match, optional `stripPrefix` (default `true`), optional per-route `timeoutMs`. Targets: http(s), no credentials, no private IPs unless override. | `` (no proxying) |
+| `ALLOW_PRIVATE_UPSTREAMS` | Dev-only SSRF-guard override (`true` = allow loopback/private targets, logs warning). Never in production. | `false` |
 | `REDIS_URL` | Redis for rate limiting | — (required Phase 5+) |
 | `JWT_*` | Issuer/audience/keys | — (required Phase 3+) |
 | `API_KEYS_*` | Key store config | — (required Phase 4+) |

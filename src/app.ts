@@ -3,7 +3,9 @@ import type { Express, Request, Response } from 'express';
 import helmet from 'helmet';
 import { parseTrustProxy, type GatewayConfig } from './config/index.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
+import { requestId } from './middleware/request-id.js';
 import { requestLogger } from './middleware/request-logger.js';
+import { createUpstreamProxy } from './proxy/proxy.middleware.js';
 import { createHealthRouter } from './routes/health.routes.js';
 import type { Logger } from './utils/logger.js';
 import packageJson from '../package.json';
@@ -22,8 +24,10 @@ export interface CreateAppOptions {
  * test fast, parallel-safe, and free of "port already in use" flakes.
  *
  * Middleware order is a security decision — do not reorder casually:
- * request logging → security headers → JSON body limit → routes → 404 →
- * central error handler.
+ * request id → request logging → security headers → JSON body limit →
+ * local routes (/ and health) → upstream proxies → 404 → central error
+ * handler. Local routes come BEFORE proxies on purpose: even a catch-all
+ * "/" upstream can never shadow /health or /ready.
  */
 export function createApp(options: CreateAppOptions): Express {
   const { config, logger } = options;
@@ -36,11 +40,12 @@ export function createApp(options: CreateAppOptions): Express {
   // one load balancer) or IP-based auth can be spoofed.
   app.set('trust proxy', parseTrustProxy(config.trustProxy));
 
+  app.use(requestId());
   app.use(requestLogger(logger));
   // Sensible secure headers (HSTS, noSniff, same-origin policies, ...).
   app.use(helmet());
   // Bounded JSON parsing — oversized bodies are rejected (413) before any
-  // handler or future auth/proxy logic sees them.
+  // handler or upstream proxy logic sees them.
   app.use(express.json({ limit: config.bodyLimit }));
 
   app.get('/', (_req: Request, res: Response) => {
@@ -53,6 +58,13 @@ export function createApp(options: CreateAppOptions): Express {
   });
 
   app.use(createHealthRouter());
+
+  // One middleware per configured route, in order — first matching prefix
+  // wins. Targets are config-only (validated in loadConfig + startup DNS
+  // check); client input never influences the destination.
+  for (const route of config.upstreams) {
+    app.use(route.prefix, createUpstreamProxy(route, logger));
+  }
 
   // 404 for everything unmatched, then the single error-shaping middleware.
   app.use(notFoundHandler);

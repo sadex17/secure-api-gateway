@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { loadConfig, parseTrustProxy } from '../../src/config/index.js';
 
@@ -281,5 +281,81 @@ describe('loadConfig route auth + JWT settings', () => {
         UPSTREAMS: JSON.stringify({ routes: [{ prefix: '/api', target: publicTarget, auth: 'jwt' }] }),
       }),
     ).not.toThrow();
+  });
+});
+
+describe('loadConfig API_KEYS', () => {
+  const publicTarget = 'http://203.0.113.10:4000';
+  const goodHash = `sha256:${createHash('sha256').update('sk-real-key', 'utf8').digest('hex')}`;
+
+  function routeWith(auth: unknown) {
+    return JSON.stringify({ routes: [{ prefix: '/svc', target: publicTarget, auth }] });
+  }
+
+  it('ignores API_KEYS when no route uses API keys', () => {
+    const config = loadConfig({
+      UPSTREAMS: JSON.stringify({ routes: [{ prefix: '/api', target: publicTarget }] }),
+      API_KEYS: 'garbage that would otherwise fail',
+    });
+    expect(config.apiKeys).toBeNull();
+  });
+
+  it('parses apikey shorthand and scoped object policies', () => {
+    const config = loadConfig({
+      API_KEYS: JSON.stringify({ keys: [{ id: 'a', hash: goodHash }] }),
+      UPSTREAMS: JSON.stringify({
+        routes: [
+          { prefix: '/a', target: publicTarget, auth: 'apikey' },
+          { prefix: '/b', target: publicTarget, auth: { scheme: 'apikey', scopes: ['admin'] } },
+        ],
+      }),
+    });
+    expect(config.upstreams[0]?.auth).toEqual({ scheme: 'apikey', scopes: [] });
+    expect(config.upstreams[1]?.auth).toEqual({ scheme: 'apikey', scopes: ['admin'] });
+    expect(config.apiKeys).toEqual([{ id: 'a', hash: goodHash, scopes: [], revoked: false }]);
+  });
+
+  it('requires API_KEYS when a route uses API keys', () => {
+    expect(() => loadConfig({ UPSTREAMS: routeWith('apikey') })).toThrow(/API_KEYS/);
+  });
+
+  it.each([
+    ['not json', 'not-json'],
+    ['missing keys array', '{"nope":[]}'],
+    ['empty keys', '{"keys":[]}'],
+    ['missing hash', '{"keys":[{"id":"a"}]}'],
+    ['raw key instead of hash', '{"keys":[{"id":"a","hash":"sk-plaintext"}]}'],
+    ['truncated hash', '{"keys":[{"id":"a","hash":"sha256:abc"}]}'],
+    ['uppercase hex', '{"keys":[{"id":"a","hash":"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}]}'],
+    ['missing id', `{"keys":[{"hash":"${'x'}"}]}`],
+  ])('rejects %s', (_label, raw) => {
+    const body = raw === `{"keys":[{"hash":"${'x'}"}]}` ? `{"keys":[{"hash":"${goodHash}"}]}` : raw;
+    expect(() =>
+      loadConfig({ API_KEYS: body, UPSTREAMS: routeWith('apikey') }),
+    ).toThrow(/API_KEYS/);
+  });
+
+  it('rejects duplicate key ids', () => {
+    expect(() =>
+      loadConfig({
+        API_KEYS: JSON.stringify({
+          keys: [
+            { id: 'dup', hash: goodHash },
+            { id: 'dup', hash: goodHash },
+          ],
+        }),
+        UPSTREAMS: routeWith('apikey'),
+      }),
+    ).toThrow(/duplicate id/);
+  });
+
+  it('parses scopes and revoked flags', () => {
+    const config = loadConfig({
+      API_KEYS: JSON.stringify({
+        keys: [{ id: 'r', hash: goodHash, scopes: ['read'], revoked: true }],
+      }),
+      UPSTREAMS: routeWith('apikey'),
+    });
+    expect(config.apiKeys).toEqual([{ id: 'r', hash: goodHash, scopes: ['read'], revoked: true }]);
   });
 });

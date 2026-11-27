@@ -14,6 +14,7 @@ import {
   type JwtAlgorithm,
   type JwtConfig,
 } from '../auth/jwt.js';
+import { type ApiKeyRecord } from '../auth/apikey.js';
 import type { RouteAuth } from '../middleware/require-auth.js';
 import { isPrivateIpLiteral } from '../proxy/ssrf-guard.js';
 
@@ -60,6 +61,11 @@ export interface GatewayConfig {
    * are then ignored). Non-null guarantees a usable key source + claims.
    */
   readonly jwt: JwtConfig | null;
+  /**
+   * Validated API-key records, or null when no route uses API keys (API_KEYS
+   * is then ignored). Non-null guarantees usable hashes + unique ids.
+   */
+  readonly apiKeys: readonly ApiKeyRecord[] | null;
   /**
    * Dev-only escape hatch: allow loopback/private/link-local upstream
    * targets. NEVER true in production — it disables the SSRF guard. When
@@ -237,14 +243,14 @@ function parseRouteAuth(raw: unknown, index: number): RouteAuth {
   if (raw === undefined || raw === 'none') {
     return { scheme: 'none' };
   }
-  if (raw === 'jwt') {
-    return { scheme: 'jwt', scopes: [] };
+  if (raw === 'jwt' || raw === 'apikey') {
+    return { scheme: raw, scopes: [] };
   }
   if (typeof raw === 'object' && raw !== null) {
     const { scheme, scopes } = raw as { scheme?: unknown; scopes?: unknown };
-    if (scheme !== 'jwt') {
+    if (scheme !== 'jwt' && scheme !== 'apikey') {
       throw new Error(
-        `Invalid UPSTREAMS: routes[${index}].auth.scheme must be "jwt" (got ${JSON.stringify(scheme)})`,
+        `Invalid UPSTREAMS: routes[${index}].auth.scheme must be "jwt" or "apikey" (got ${JSON.stringify(scheme)})`,
       );
     }
     if (scopes === undefined) {
@@ -253,10 +259,10 @@ function parseRouteAuth(raw: unknown, index: number): RouteAuth {
     if (!Array.isArray(scopes) || !scopes.every((s) => typeof s === 'string' && s !== '')) {
       throw new Error(`Invalid UPSTREAMS: routes[${index}].auth.scopes must be non-empty strings`);
     }
-    return { scheme: 'jwt', scopes: [...scopes] };
+    return { scheme, scopes: [...scopes] };
   }
   throw new Error(
-    `Invalid UPSTREAMS: routes[${index}].auth must be "none", "jwt", or {"scheme":"jwt","scopes":[...]}`,
+    `Invalid UPSTREAMS: routes[${index}].auth must be "none", "jwt", "apikey", or {"scheme":...,"scopes":[...]}`,
   );
 }
 
@@ -349,6 +355,69 @@ function parseJwt(
   return { issuer, audience, algorithms, clockSkewSeconds, jwksUri, publicKeyPem };
 }
 
+/** Storage format for one provisioned key: `sha256:` + 64 lowercase hex chars. */
+const API_KEY_HASH_PATTERN = /^sha256:[0-9a-f]{64}$/;
+
+/**
+ * API keys are validated ONLY when a route actually requires them — the same
+ * conditional pattern as JWT. Only hashes are stored (raw keys are
+ * unrecoverable from config), ids are unique non-empty labels, revoked
+ * defaults to false.
+ */
+function parseApiKeys(env: NodeJS.ProcessEnv, apiKeyRequired: boolean): readonly ApiKeyRecord[] | null {
+  if (!apiKeyRequired) {
+    return null;
+  }
+  const raw = env['API_KEYS'];
+  if (raw === undefined || raw.trim() === '') {
+    throw new Error('Invalid API_KEYS: required when a route uses API-key auth (JSON like {"keys":[...]})');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('Invalid API_KEYS: must be JSON like {"keys":[{"id":"svc-a","hash":"sha256:..."}]}');
+  }
+  if (typeof parsed !== 'object' || parsed === null || !Array.isArray((parsed as { keys?: unknown }).keys)) {
+    throw new Error('Invalid API_KEYS: must be an object with a "keys" array');
+  }
+  const keys = (parsed as { keys: unknown[] }).keys;
+  if (keys.length === 0) {
+    throw new Error('Invalid API_KEYS: "keys" must contain at least one key');
+  }
+  const seen = new Set<string>();
+  return keys.map((entry, index): ApiKeyRecord => {
+    if (typeof entry !== 'object' || entry === null) {
+      throw new Error(`Invalid API_KEYS: keys[${index}] must be an object`);
+    }
+    const { id, hash, scopes, revoked } = entry as Record<string, unknown>;
+    if (typeof id !== 'string' || id.trim() === '') {
+      throw new Error(`Invalid API_KEYS: keys[${index}].id must be a non-empty string`);
+    }
+    if (seen.has(id)) {
+      throw new Error(`Invalid API_KEYS: duplicate id ${JSON.stringify(id)}`);
+    }
+    seen.add(id);
+    if (typeof hash !== 'string' || !API_KEY_HASH_PATTERN.test(hash)) {
+      throw new Error(
+        `Invalid API_KEYS: keys[${index}].hash must be "sha256:" + 64 lowercase hex chars (store hashes, never raw keys)`,
+      );
+    }
+    if (scopes !== undefined && (!Array.isArray(scopes) || !scopes.every((s) => typeof s === 'string' && s !== ''))) {
+      throw new Error(`Invalid API_KEYS: keys[${index}].scopes must be non-empty strings`);
+    }
+    if (revoked !== undefined && typeof revoked !== 'boolean') {
+      throw new Error(`Invalid API_KEYS: keys[${index}].revoked must be a boolean`);
+    }
+    return {
+      id,
+      hash,
+      scopes: scopes === undefined ? [] : [...(scopes as string[])],
+      revoked: revoked ?? false,
+    };
+  });
+}
+
 /**
  * Parse the UPSTREAMS route table. Throws naming the variable and route.
  */
@@ -400,6 +469,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     (env['ALLOW_PRIVATE_UPSTREAMS'] ?? '').trim().toLowerCase() === 'true';
   const upstreams = parseUpstreamTable(env['UPSTREAMS'], upstreamTimeoutMs, allowPrivateUpstreams);
   const jwtRequired = upstreams.some((route) => route.auth.scheme === 'jwt');
+  const apiKeyRequired = upstreams.some((route) => route.auth.scheme === 'apikey');
   const config: GatewayConfig = {
     env: parseEnum('NODE_ENV', env['NODE_ENV'], ['development', 'test', 'production'] as const, DEFAULTS.env),
     port: parsePort(env['PORT']),
@@ -410,6 +480,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     shutdownTimeoutMs: parsePositiveInt('SHUTDOWN_TIMEOUT_MS', env['SHUTDOWN_TIMEOUT_MS'], DEFAULTS.shutdownTimeoutMs),
     upstreams,
     jwt: parseJwt(env, jwtRequired, allowPrivateUpstreams),
+    apiKeys: parseApiKeys(env, apiKeyRequired),
     allowPrivateUpstreams,
   };
   return Object.freeze(config);

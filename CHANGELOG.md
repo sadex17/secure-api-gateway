@@ -15,6 +15,12 @@ once releases begin (Phase 11).
   asymmetric-only algorithms, explicit clock skew, 401/403 mapping with
   generic messages, auth-before-proxy wiring, and JWKS integration tests.
 
+- Phase 4 API-key authentication: hashed store (`sha256:` records, unique
+  ids, revocation flag), timing-safe comparison, dedicated `X-Api-Key`
+  header, per-route `apikey` policies with scopes, uniform principal
+  shape, and coexistence tests proving JWT and API-key routes work side
+  by side with no cross-acceptance.
+
 - Phase 2 reverse proxy: config-driven `UPSTREAMS` route table with prefix
   routing, strip/preserve path rewrite, per-route timeouts, SSRF guard
   (literal-IP block + startup DNS check, `ALLOW_PRIVATE_UPSTREAMS` dev

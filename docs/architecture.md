@@ -94,8 +94,9 @@ a specific pin is safe.
 - Per-route `auth` policy (`none` explicit default, `jwt` + optional scopes);
   `requireAuth` runs before proxying, failures become 401/403 via
   `GatewayError`, principal `{ sub, scopes, issuer }` on `req.principal`.
-- JWT path (done): JWKS (cached + rate-limited) preferred, else single static
-  PEM; asymmetric-only algs, explicit clock skew. See ADR 0004.
+- JWT path (done, Phase 3) and API-key path (done, Phase 4): hashed key
+  store, timing-safe compare, revocation, per-key scopes; both attach a
+  uniform principal. See ADRs 0004/0005.
 - API-key path: hashed store (config/secret backend in later phases),
   timing-safe compare, per-key route scopes, revocation list.
 - Auth always runs before rate limiting and proxying so unauthenticated

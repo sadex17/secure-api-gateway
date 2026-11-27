@@ -3,6 +3,7 @@ import type { Express, Request, Response } from 'express';
 import helmet from 'helmet';
 import { parseTrustProxy, type GatewayConfig } from './config/index.js';
 import { createJwtVerifier, type JwtVerifier } from './auth/jwt.js';
+import { createApiKeyStore, type ApiKeyStore } from './auth/apikey.js';
 import { requireAuth } from './middleware/require-auth.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
 import { requestId } from './middleware/request-id.js';
@@ -66,12 +67,15 @@ export function createApp(options: CreateAppOptions): Express {
   // rather than letting a protected route degrade to public.
   const verifier: JwtVerifier | null =
     config.jwt !== null ? createJwtVerifier(config.jwt, logger) : null;
+  const apiKeyStore: ApiKeyStore | null =
+    config.apiKeys !== null ? createApiKeyStore(config.apiKeys, logger) : null;
+  const authDeps = { jwtVerifier: verifier, apiKeyStore };
 
   // One auth + proxy pair per configured route, in order — first matching
   // prefix wins. Auth runs BEFORE proxying: denied requests never touch an
   // upstream (targets stay config-only; client input never influences them).
   for (const route of config.upstreams) {
-    app.use(route.prefix, requireAuth(route.auth, verifier, route.prefix), createUpstreamProxy(route, logger));
+    app.use(route.prefix, requireAuth(route.auth, authDeps, route.prefix), createUpstreamProxy(route, logger));
   }
 
   // 404 for everything unmatched, then the single error-shaping middleware.

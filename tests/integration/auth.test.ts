@@ -181,6 +181,9 @@ describe('JWT auth integration (local JWKS + stub upstream)', () => {
 
   it('refuses to wire a jwt route when the verifier is missing (defense in depth)', async () => {
     const { requireAuth } = await import('../../src/middleware/require-auth.js');
-    expect(() => requireAuth({ scheme: 'jwt', scopes: [] }, null, '/api')).toThrow(/no JWT key source/);
+    expect(() => requireAuth({ scheme: 'jwt', scopes: [] }, { jwtVerifier: null, apiKeyStore: null }, '/api')).toThrow(/no JWT key source/);
+    expect(() =>
+      requireAuth({ scheme: 'apikey', scopes: [] }, { jwtVerifier: null, apiKeyStore: null }, '/svc'),
+    ).toThrow(/no API keys/);
   });
 });

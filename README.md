@@ -59,7 +59,7 @@ Today: `npm` scripts do not exist yet — Phase 1 creates them.
 | `JWT_ALGORITHMS` | CSV allow-list, asymmetric only (`RS256` default; `RS384/512`, `ES256/384/512`). `HS*`/`none` always rejected. | `RS256` |
 | `JWT_CLOCK_SKEW_SECONDS` | Leeway for `exp`/`nbf`, explicit and small. | `5` |
 | `JWT_JWKS_URI` / `JWT_PUBLIC_KEY` | Key source (JWKS preferred; static PEM with `\n` newlines). One required when JWT is used. JWKS needs https (http only with the dev override). | — |
-| `API_KEYS_*` | Key store config | — (required Phase 4+) |
+| `API_KEYS` | Key store JSON: `{"keys":[{"id":"svc-a","hash":"sha256:…","scopes":[…],"revoked":false}]}`. Hashes only — raw keys unrecoverable. Required when a route uses `auth: "apikey"`; ignored otherwise. | — |
 | `BODY_LIMIT` | Max request body | `1mb` |
 | `UPSTREAM_TIMEOUT_MS` | Proxy response timeout | `10000` |
 

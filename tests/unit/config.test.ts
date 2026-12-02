@@ -359,3 +359,68 @@ describe('loadConfig API_KEYS', () => {
     expect(config.apiKeys).toEqual([{ id: 'r', hash: goodHash, scopes: ['read'], revoked: true }]);
   });
 });
+
+describe('loadConfig rate limiting', () => {
+  const publicTarget = 'http://203.0.113.10:4000';
+  const limited = (ratelimit: unknown) =>
+    JSON.stringify({ routes: [{ prefix: '/api', target: publicTarget, ratelimit }] });
+
+  it('defaults routes to unlimited and ignores REDIS_URL', () => {
+    const config = loadConfig({
+      UPSTREAMS: JSON.stringify({ routes: [{ prefix: '/api', target: publicTarget }] }),
+      REDIS_URL: 'garbage that would otherwise fail',
+    });
+    expect(config.upstreams[0]?.rateLimit).toBeNull();
+    expect(config.redisUrl).toBeNull();
+    expect(config.rateLimitOnError).toBe('fail-open');
+  });
+
+  it('parses a full rate-limit policy', () => {
+    const config = loadConfig({
+      REDIS_URL: 'redis://localhost:6379',
+      RATELIMIT_ON_ERROR: 'fail-closed',
+      UPSTREAMS: limited({ windowMs: 60_000, max: 100, keyBy: 'principal' }),
+    });
+    expect(config.upstreams[0]?.rateLimit).toEqual({ windowMs: 60_000, max: 100, keyBy: 'principal' });
+    expect(config.redisUrl).toBe('redis://localhost:6379');
+    expect(config.rateLimitOnError).toBe('fail-closed');
+  });
+
+  it('defaults keyBy to ip', () => {
+    const config = loadConfig({
+      REDIS_URL: 'redis://localhost:6379',
+      UPSTREAMS: limited({ windowMs: 1000, max: 5 }),
+    });
+    expect(config.upstreams[0]?.rateLimit?.keyBy).toBe('ip');
+  });
+
+  it.each([
+    ['non-object', 'fast'],
+    ['missing windowMs', { max: 5 }],
+    ['zero windowMs', { windowMs: 0, max: 5 }],
+    ['missing max', { windowMs: 1000 }],
+    ['zero max', { windowMs: 1000, max: 0 }],
+    ['bad keyBy', { windowMs: 1000, max: 5, keyBy: 'user' }],
+  ])('rejects ratelimit policy %s', (_label, ratelimit) => {
+    expect(() =>
+      loadConfig({ REDIS_URL: 'redis://localhost:6379', UPSTREAMS: limited(ratelimit) }),
+    ).toThrow(/UPSTREAMS/);
+  });
+
+  it('requires REDIS_URL when a route is limited', () => {
+    expect(() => loadConfig({ UPSTREAMS: limited({ windowMs: 1000, max: 5 }) })).toThrow(/REDIS_URL/);
+    expect(() =>
+      loadConfig({ REDIS_URL: 'http://localhost:6379', UPSTREAMS: limited({ windowMs: 1000, max: 5 }) }),
+    ).toThrow(/REDIS_URL/);
+  });
+
+  it('rejects unknown RATELIMIT_ON_ERROR values', () => {
+    expect(() =>
+      loadConfig({
+        REDIS_URL: 'redis://localhost:6379',
+        RATELIMIT_ON_ERROR: 'sometimes',
+        UPSTREAMS: limited({ windowMs: 1000, max: 5 }),
+      }),
+    ).toThrow(/RATELIMIT_ON_ERROR/);
+  });
+});

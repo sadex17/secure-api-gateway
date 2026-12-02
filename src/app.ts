@@ -4,6 +4,8 @@ import helmet from 'helmet';
 import { parseTrustProxy, type GatewayConfig } from './config/index.js';
 import { createJwtVerifier, type JwtVerifier } from './auth/jwt.js';
 import { createApiKeyStore, type ApiKeyStore } from './auth/apikey.js';
+import { requireRateLimit } from './middleware/rate-limit.js';
+import { FixedWindowLimiter, type CounterBackend } from './ratelimit/limiter.js';
 import { requireAuth } from './middleware/require-auth.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
 import { requestId } from './middleware/request-id.js';
@@ -16,6 +18,12 @@ import packageJson from '../package.json';
 export interface CreateAppOptions {
   config: GatewayConfig;
   logger: Logger;
+  /**
+   * Storage seam for rate limiting. Production passes the Redis adapter
+   * (built in server.ts); tests inject an in-memory fake. Absent = no
+   * limited route may exist (wiring throws rather than running unlimited).
+   */
+  rateLimitBackend?: CounterBackend;
 }
 
 /**
@@ -70,12 +78,24 @@ export function createApp(options: CreateAppOptions): Express {
   const apiKeyStore: ApiKeyStore | null =
     config.apiKeys !== null ? createApiKeyStore(config.apiKeys, logger) : null;
   const authDeps = { jwtVerifier: verifier, apiKeyStore };
+  const limiter =
+    options.rateLimitBackend !== undefined
+      ? new FixedWindowLimiter(options.rateLimitBackend, {
+          onError: config.rateLimitOnError,
+          logger,
+        })
+      : null;
 
   // One auth + proxy pair per configured route, in order — first matching
   // prefix wins. Auth runs BEFORE proxying: denied requests never touch an
   // upstream (targets stay config-only; client input never influences them).
   for (const route of config.upstreams) {
-    app.use(route.prefix, requireAuth(route.auth, authDeps, route.prefix), createUpstreamProxy(route, logger));
+    app.use(
+      route.prefix,
+      requireAuth(route.auth, authDeps, route.prefix),
+      requireRateLimit(route.rateLimit, limiter, route.prefix),
+      createUpstreamProxy(route, logger),
+    );
   }
 
   // 404 for everything unmatched, then the single error-shaping middleware.

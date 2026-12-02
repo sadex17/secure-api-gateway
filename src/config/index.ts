@@ -15,6 +15,11 @@ import {
   type JwtConfig,
 } from '../auth/jwt.js';
 import { type ApiKeyRecord } from '../auth/apikey.js';
+import {
+  type RateLimitKeyBy,
+  type RateLimitOnError,
+  type RateLimitPolicy,
+} from '../ratelimit/limiter.js';
 import type { RouteAuth } from '../middleware/require-auth.js';
 import { isPrivateIpLiteral } from '../proxy/ssrf-guard.js';
 
@@ -36,6 +41,8 @@ export interface UpstreamRoute {
   readonly timeoutMs: number;
   /** Per-route auth policy. `none` keeps the route public (explicit). */
   readonly auth: RouteAuth;
+  /** Per-route rate-limit policy, or null for unlimited. */
+  readonly rateLimit: RateLimitPolicy | null;
 }
 
 export interface GatewayConfig {
@@ -66,6 +73,18 @@ export interface GatewayConfig {
    * is then ignored). Non-null guarantees usable hashes + unique ids.
    */
   readonly apiKeys: readonly ApiKeyRecord[] | null;
+  /**
+   * Redis URL for rate limiting, or null when no route is limited (REDIS_URL
+   * is then ignored). Redis is internal infra: any host is allowed — the
+   * SSRF guard governs proxy targets, not operator-configured backends.
+   */
+  readonly redisUrl: string | null;
+  /**
+   * What happens when the Redis backend fails. `fail-open` (default) keeps
+   * serving without quota (loudly logged); `fail-closed` refuses with 503.
+   * See ADR 0006 for the rationale.
+   */
+  readonly rateLimitOnError: RateLimitOnError;
   /**
    * Dev-only escape hatch: allow loopback/private/link-local upstream
    * targets. NEVER true in production — it disables the SSRF guard. When
@@ -180,7 +199,7 @@ function parseUpstreamRoute(
   if (typeof entry !== 'object' || entry === null) {
     throw new Error(`Invalid UPSTREAMS: routes[${index}] must be an object`);
   }
-  const { prefix, target, stripPrefix, timeoutMs, auth } = entry as Record<string, unknown>;
+  const { prefix, target, stripPrefix, timeoutMs, auth, ratelimit } = entry as Record<string, unknown>;
 
   const normalizedPrefix = normalizePrefix(prefix, index);
 
@@ -231,7 +250,62 @@ function parseUpstreamRoute(
     stripPrefix: stripPrefix ?? true,
     timeoutMs: routeTimeout,
     auth: parseRouteAuth(auth, index),
+    rateLimit: parseRouteRateLimit(ratelimit, index),
   };
+}
+
+const RATE_LIMIT_KEY_BY: readonly RateLimitKeyBy[] = ['ip', 'principal', 'route'];
+
+/**
+ * Per-route quota. Unlimited-by-default is explicit (`undefined`); any other
+ * value must be a well-formed policy — a typo must never silently mean
+ * "unlimited" on a route the operator meant to protect.
+ */
+function parseRouteRateLimit(raw: unknown, index: number): RateLimitPolicy | null {
+  if (raw === undefined) {
+    return null;
+  }
+  if (typeof raw !== 'object' || raw === null) {
+    throw new Error(`Invalid UPSTREAMS: routes[${index}].ratelimit must be an object`);
+  }
+  const { windowMs, max, keyBy } = raw as { windowMs?: unknown; max?: unknown; keyBy?: unknown };
+  if (typeof windowMs !== 'number' || !Number.isSafeInteger(windowMs) || windowMs <= 0) {
+    throw new Error(`Invalid UPSTREAMS: routes[${index}].ratelimit.windowMs must be a positive integer (ms)`);
+  }
+  if (typeof max !== 'number' || !Number.isSafeInteger(max) || max <= 0) {
+    throw new Error(`Invalid UPSTREAMS: routes[${index}].ratelimit.max must be a positive integer`);
+  }
+  if (keyBy !== undefined && !(RATE_LIMIT_KEY_BY as readonly unknown[]).includes(keyBy)) {
+    throw new Error(
+      `Invalid UPSTREAMS: routes[${index}].ratelimit.keyBy must be one of ${RATE_LIMIT_KEY_BY.join(', ')}`,
+    );
+  }
+  return { windowMs, max, keyBy: (keyBy as RateLimitKeyBy | undefined) ?? 'ip' };
+}
+
+/**
+ * Redis is required ONLY when a route is actually limited — same conditional
+ * pattern as JWT/API keys. Scheme-restricted to redis(s); no private-IP
+ * blocking (internal infra, operator-configured, not request-driven).
+ */
+function parseRedisUrl(env: NodeJS.ProcessEnv, rateLimitRequired: boolean): string | null {
+  const raw = (env['REDIS_URL'] ?? '').trim();
+  if (!rateLimitRequired) {
+    return null;
+  }
+  if (raw === '') {
+    throw new Error('Invalid REDIS_URL: required when a route uses rate limiting');
+  }
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error('Invalid REDIS_URL: not a valid URL');
+  }
+  if (url.protocol !== 'redis:' && url.protocol !== 'rediss:') {
+    throw new Error(`Invalid REDIS_URL: must use redis(s), got ${url.protocol}`);
+  }
+  return raw;
 }
 
 /**
@@ -470,6 +544,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
   const upstreams = parseUpstreamTable(env['UPSTREAMS'], upstreamTimeoutMs, allowPrivateUpstreams);
   const jwtRequired = upstreams.some((route) => route.auth.scheme === 'jwt');
   const apiKeyRequired = upstreams.some((route) => route.auth.scheme === 'apikey');
+  const rateLimitRequired = upstreams.some((route) => route.rateLimit !== null);
   const config: GatewayConfig = {
     env: parseEnum('NODE_ENV', env['NODE_ENV'], ['development', 'test', 'production'] as const, DEFAULTS.env),
     port: parsePort(env['PORT']),
@@ -481,6 +556,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     upstreams,
     jwt: parseJwt(env, jwtRequired, allowPrivateUpstreams),
     apiKeys: parseApiKeys(env, apiKeyRequired),
+    redisUrl: parseRedisUrl(env, rateLimitRequired),
+    rateLimitOnError: parseEnum(
+      'RATELIMIT_ON_ERROR',
+      env['RATELIMIT_ON_ERROR'],
+      ['fail-open', 'fail-closed'] as const,
+      'fail-open',
+    ),
     allowPrivateUpstreams,
   };
   return Object.freeze(config);

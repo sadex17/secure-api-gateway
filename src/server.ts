@@ -3,10 +3,13 @@ import type { Socket } from 'node:net';
 import { createApp } from './app.js';
 import { loadConfig } from './config/index.js';
 import { checkUpstreamHosts } from './proxy/ssrf-guard.js';
+import { closeRedis, connectRedis, createRedisBackend, createRedisClient } from './ratelimit/redis.js';
 import { createLogger, type Logger } from './utils/logger.js';
 
 export interface ShutdownOptions {
   shutdownTimeoutMs: number;
+  /** Optional cleanup (e.g. Redis quit) run after the server drains. */
+  onShutdown?: () => Promise<void>;
 }
 
 /**
@@ -66,8 +69,17 @@ export function setupGracefulShutdown(
           reject(err);
           return;
         }
-        logger.info('HTTP server closed cleanly');
-        resolve();
+        // Server drained — now release owned resources, bounded by the
+        // same force timer semantics (cleanup must not hang shutdown).
+        void Promise.resolve()
+          .then(() => options.onShutdown?.())
+          .then(
+            () => logger.info('HTTP server closed cleanly'),
+            (cleanupErr: unknown) => {
+              logger.error({ err: cleanupErr }, 'Error during shutdown cleanup');
+            },
+          )
+          .then(() => resolve());
       });
     });
   };
@@ -100,15 +112,27 @@ export async function startServer(): Promise<{ server: Server; logger: Logger }>
     );
   } else {
     // Every external destination — upstream targets AND the JWKS endpoint —
-  // is DNS-checked before the port opens (fail closed).
-  const externalTargets = [
-    ...config.upstreams.map((route) => ({ target: route.target })),
-    ...(config.jwt?.jwksUri !== undefined ? [{ target: config.jwt.jwksUri }] : []),
-  ];
-  await checkUpstreamHosts(externalTargets, { allowPrivate: config.allowPrivateUpstreams });
+    // is DNS-checked before the port opens (fail closed).
+    const externalTargets = [
+      ...config.upstreams.map((route) => ({ target: route.target })),
+      ...(config.jwt?.jwksUri !== undefined ? [{ target: config.jwt.jwksUri }] : []),
+    ];
+    await checkUpstreamHosts(externalTargets, { allowPrivate: config.allowPrivateUpstreams });
   }
 
-  const app = createApp({ config, logger });
+  // Redis is created here (not in app.ts) because server.ts owns its
+  // lifecycle: connect probe now, quit on shutdown. Absent when no route
+  // is limited — limited routes without a backend fail at wiring.
+  const redisClient = config.redisUrl !== null ? createRedisClient(config.redisUrl) : null;
+  if (redisClient !== null) {
+    await connectRedis(redisClient, logger);
+  }
+
+  const app = createApp({
+    config,
+    logger,
+    ...(redisClient !== null ? { rateLimitBackend: createRedisBackend(redisClient) } : {}),
+  });
 
   const server = app.listen(config.port, () => {
     // Log safe operational facts only: no secrets exist in Phase 1 config,
@@ -116,7 +140,16 @@ export async function startServer(): Promise<{ server: Server; logger: Logger }>
     logger.info({ port: config.port, env: config.env }, 'Secure API Gateway listening');
   });
 
-  setupGracefulShutdown(server, logger, { shutdownTimeoutMs: config.shutdownTimeoutMs });
+  setupGracefulShutdown(server, logger, {
+    shutdownTimeoutMs: config.shutdownTimeoutMs,
+    ...(redisClient !== null
+      ? {
+          onShutdown: async (): Promise<void> => {
+            await closeRedis(redisClient);
+          },
+        }
+      : {}),
+  });
 
   return { server, logger };
 }

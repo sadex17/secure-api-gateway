@@ -21,6 +21,13 @@ once releases begin (Phase 11).
   shape, and coexistence tests proving JWT and API-key routes work side
   by side with no cross-acceptance.
 
+- Phase 5 Redis-backed rate limiting: fixed-window Lua counter via ioredis,
+  per-route `ratelimit` policies (`ip`/`principal`/`route` quota keys),
+  `RateLimit-*` + `Retry-After` headers, 429/503 mapping, configurable
+  fail-open/fail-closed Redis policy (default fail-open, loudly logged),
+  and deterministic tests through a storage seam (live-Redis contract
+  test gated on `REDIS_TEST_URL`).
+
 - Phase 2 reverse proxy: config-driven `UPSTREAMS` route table with prefix
   routing, strip/preserve path rewrite, per-route timeouts, SSRF guard
   (literal-IP block + startup DNS check, `ALLOW_PRIVATE_UPSTREAMS` dev

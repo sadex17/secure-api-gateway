@@ -54,7 +54,8 @@ Today: `npm` scripts do not exist yet — Phase 1 creates them.
 | `TRUST_PROXY` | Trusted proxy hops/CIDR | `` (trust none) |
 | `UPSTREAMS` | Route table JSON: `{"routes":[{"prefix":"/api","target":"http://…"}]}`. Prefix match, optional `stripPrefix` (default `true`), optional per-route `timeoutMs`. Targets: http(s), no credentials, no private IPs unless override. | `` (no proxying) |
 | `ALLOW_PRIVATE_UPSTREAMS` | Dev-only SSRF-guard override (`true` = allow loopback/private targets, logs warning). Never in production. | `false` |
-| `REDIS_URL` | Redis for rate limiting | — (required Phase 5+) |
+| `REDIS_URL` | `redis://`/`rediss://` for rate limiting. Required when a route sets `ratelimit`; ignored otherwise. | — |
+| `RATELIMIT_ON_ERROR` | `fail-open` (serve degraded, logged) or `fail-closed` (refuse 503) when Redis fails. | `fail-open` |
 | `JWT_ISSUER` / `JWT_AUDIENCE` | Required when a route uses `auth: "jwt"`; verified on every token. Ignored otherwise. | — |
 | `JWT_ALGORITHMS` | CSV allow-list, asymmetric only (`RS256` default; `RS384/512`, `ES256/384/512`). `HS*`/`none` always rejected. | `RS256` |
 | `JWT_CLOCK_SKEW_SECONDS` | Leeway for `exp`/`nbf`, explicit and small. | `5` |

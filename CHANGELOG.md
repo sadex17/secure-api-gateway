@@ -55,6 +55,13 @@ once releases begin (Phase 11).
   budget. Validated without a daemon (YAML parse, stub-command run,
   permission audit); `docker build` becomes a Phase 10 CI gate.
 
+- Phase 10 CI and DevSecOps: `ci.yml` (typecheck/lint/coverage-gated
+  tests, `npm audit`, dependency review, gitleaks) and `docker.yml`
+  (build → run → probe → non-root check → graceful-stop assertion)
+  workflows with pinned actions and minimal permissions; fixed the one
+  transitive critical (`cross-spawn` via `overrides` pin); verified the
+  coverage gate bites and gitleaks reports no leaks.
+
 - Phase 2 reverse proxy: config-driven `UPSTREAMS` route table with prefix
   routing, strip/preserve path rewrite, per-route timeouts, SSRF guard
   (literal-IP block + startup DNS check, `ALLOW_PRIVATE_UPSTREAMS` dev

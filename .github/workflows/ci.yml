@@ -1,0 +1,75 @@
+# CI: typecheck, lint, tests+coverage, audits, secret scan.
+#
+# Design notes (see docs/architecture-decisions/0010-ci.md):
+# - One job per gate so branch protection can require them independently.
+# - Minimal permissions (contents: read); no secrets are used or printed.
+# - `npm ci` everywhere: reproducible, lockfile-enforced installs.
+# - Audit fails on high/critical. Waivers (if ever needed) go through
+#   `npm audit signatures` + a recorded ADR exception — never `--force`.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: typecheck / lint / tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      # Coverage thresholds in vitest.config.mts fail this step on any dip.
+      - run: npm run test:coverage
+
+  audit:
+    name: dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Full tree (prod + dev): fail on high or critical. Zero known
+      # vulnerabilities as of Phase 10 (cross-spawn pinned via overrides).
+      - run: npm audit --audit-level=high
+
+  supply-chain:
+    name: dependency review
+    # Needs the PR base comparison — pull requests only.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/dependency-review-action@v5.0.1
+        with:
+          fail-on-severity: high
+
+  secrets:
+    name: secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v3.0.0

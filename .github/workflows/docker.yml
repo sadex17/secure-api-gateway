@@ -1,0 +1,43 @@
+# Docker: prove the Phase 9 artifacts work — build the image, run it,
+# probe health + readiness, verify non-root execution, and verify graceful
+# shutdown returns exit code 0 (SIGTERM → drain → clean exit).
+name: Docker
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    name: build / run / probe / stop
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: docker/setup-buildx-action@v4.4.1
+      - uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          tags: secure-api-gateway:ci
+          # Load into the daemon (not the registry): no push in CI.
+          load: true
+      - name: Run, probe, and stop the gateway
+        run: |
+          set -euo pipefail
+          docker run -d --name gw -p 3000:3000 secure-api-gateway:ci
+          for _ in $(seq 1 30); do
+            sleep 2
+            curl -sf http://localhost:3000/health && break
+          done
+          curl -sf http://localhost:3000/ready
+          test "$(docker exec gw whoami)" = "gateway"
+          docker stop gw
+          test "$(docker inspect -f '{{.State.ExitCode}}' gw)" = "0"

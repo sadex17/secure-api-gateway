@@ -1,0 +1,62 @@
+# Secure API Gateway — local demo stack: gateway + Redis + stub upstream.
+#
+# Usage:
+#   docker compose up --build        # start everything, rebuild the gateway
+#   curl localhost:3000/health      # liveness (local, never proxied)
+#   curl localhost:3000/ready       # readiness (Redis + upstream checks)
+#   curl localhost:3000/api/hello   # proxied to the stub (strip /api)
+#   docker compose down             # SIGTERM → graceful drain, then stop
+#
+# Configuration lives in environment (never in the image). Copy the
+# UPSTREAMS/JWT/API_KEYS shapes from .env.example. The values below are
+# LOCAL DEV ONLY: loopback-equiv targets plus the dev SSRF override.
+# Production needs real origins, https JWKS, and ALLOW_PRIVATE_UPSTREAMS
+# unset (see docs/architecture-decisions/0005-api-key-auth.md and
+# 0006-rate-limiting.md for what must change).
+
+services:
+  gateway:
+    build: .
+    image: secure-api-gateway:local
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: 3000
+      LOG_LEVEL: info
+      # Compose network: gateway talks directly to linked services.
+      # Behind a real load balancer, set this to the hop count instead.
+      TRUST_PROXY: ""
+      UPSTREAMS: '{"routes":[{"prefix":"/api","target":"http://stub:4000"}]}'
+      ALLOW_PRIVATE_UPSTREAMS: "true" # dev only: stub/upstream are Compose-local
+      REDIS_URL: redis://redis:6379
+      RATELIMIT_ON_ERROR: fail-open
+    depends_on:
+      redis:
+        condition: service_started
+      stub:
+        condition: service_started
+    # Must exceed the gateway's SHUTDOWN_TIMEOUT_MS (10s default) so
+    # `docker compose down` (SIGTERM) drains instead of SIGKILLing mid-flight.
+    stop_grace_period: 15s
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/health').then((r) => { if (!r.ok) process.exit(1); }).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 3s
+      start_period: 10s
+      retries: 3
+
+  redis:
+    # Cache-only rate-limit store: no persistence (limits are ephemeral).
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "no", "--save", ""]
+    # No ports published: reachable only inside the Compose network.
+
+  stub:
+    # Stand-in backend so the stack demonstrates proxying out of the box.
+    # Same Node major as the gateway; no extra image to audit.
+    image: node:22-bookworm-slim
+    command:
+      - node
+      - -e
+      - "require('http').createServer((req, res) => { res.writeHead(200, {'Content-Type':'application/json'}); res.end(JSON.stringify({ stubbed: true, method: req.method, url: req.url })); }).listen(4000, () => console.log('stub on 4000'))"
+    # No ports published: reachable only via the gateway.

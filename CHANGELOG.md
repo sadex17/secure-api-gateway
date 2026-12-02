@@ -48,6 +48,13 @@ once releases begin (Phase 11).
   `docs/testing.md`. Closed coverage gaps in the Redis adapter, server
   boot, proxy error shaping, and rate-limit edge cases.
 
+- Phase 9 Docker and Compose: multi-stage `node:22-bookworm-slim` image
+  (non-root, exec entrypoint with owned SIGTERM handling, `/health`
+  healthcheck, no secrets in layers), `.dockerignore`, and a
+  gateway/redis/stub `compose.yml` with cache-only Redis and 15s drain
+  budget. Validated without a daemon (YAML parse, stub-command run,
+  permission audit); `docker build` becomes a Phase 10 CI gate.
+
 - Phase 2 reverse proxy: config-driven `UPSTREAMS` route table with prefix
   routing, strip/preserve path rewrite, per-route timeouts, SSRF guard
   (literal-IP block + startup DNS check, `ALLOW_PRIVATE_UPSTREAMS` dev

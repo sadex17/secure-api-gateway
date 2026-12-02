@@ -47,6 +47,21 @@ curl localhost:3000/health
 See `docs/testing.md` for the test layout (unit/integration projects),
 coverage floors, and determinism rules.
 
+## Run with Docker
+
+```bash
+docker compose up --build   # gateway (3000) + redis + stub upstream
+curl localhost:3000/health
+curl localhost:3000/ready
+curl localhost:3000/api/hello   # proxied to the stub
+docker compose down             # SIGTERM → graceful drain, then stop
+```
+
+Image notes: multi-stage `node:22-bookworm-slim`, non-root user, no
+secrets in layers, `/health` healthcheck — see
+`docs/architecture-decisions/0009-docker.md`. Compose values are local-dev
+only; production needs real origins, https JWKS, and no dev overrides
+(see `.env.example`).
 ## Runtime configuration (planned)
 
 | Variable | Purpose | Default (proposal) |

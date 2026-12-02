@@ -1,0 +1,18 @@
+# Keep the build context small AND secret-free. Only package manifests,
+# configs, and src/ are ever COPYed; everything else is excluded here so an
+# over-broad COPY in the future cannot leak it into a layer.
+node_modules/
+dist/
+.git/
+tests/
+coverage/
+.env
+.env.*
+*.log
+*.pem
+*.key
+*.p12
+.vscode/
+.idea/
+docs/
+.pi/

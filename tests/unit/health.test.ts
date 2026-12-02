@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   createRedisCheck,
   createUpstreamCheck,
+  resolveUpstreamPort,
   runChecks,
   type DependencyCheck,
 } from '../../src/health/checks.js';
@@ -21,6 +22,13 @@ describe('runChecks', () => {
     expect(results).toEqual({ a: 'pass' });
   });
 
+  it('resolves upstream ports without dialing (pure function)', () => {
+    expect(resolveUpstreamPort('http://127.0.0.1:4000')).toBe(4000);
+    expect(resolveUpstreamPort('http://example.com')).toBe(80);
+    expect(resolveUpstreamPort('https://example.com')).toBe(443);
+    expect(resolveUpstreamPort('https://example.com:8443/x')).toBe(8443);
+  });
+
   it('fails slow checks instead of hanging readiness (bounded by timeout)', async () => {
     const hanging: DependencyCheck = { name: 'slow', check: () => new Promise<void>(() => {}) };
     const started = Date.now();
@@ -29,6 +37,18 @@ describe('runChecks', () => {
     expect(results).toEqual({ slow: 'fail' });
     // Bounded: fails near the 2s check timeout, never hangs the suite.
     expect(Date.now() - started).toBeLessThan(15_000);
+  });
+
+  it('handles non-Error check failures without crashing', async () => {
+    const throwing: DependencyCheck = {
+      name: 'weird',
+      check: () => Promise.reject('string failure'),
+    };
+    const logger = { warn: vi.fn() };
+    const { results, allPass } = await runChecks([throwing], logger);
+    expect(allPass).toBe(false);
+    expect(results).toEqual({ weird: 'fail' });
+    expect(logger.warn.mock.calls[0]?.[0]).toMatchObject({ check: 'weird', reason: 'string failure' });
   });
 
   it('fails throwing checks and logs the reason server-side', async () => {

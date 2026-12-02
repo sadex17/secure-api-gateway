@@ -4,6 +4,7 @@ import { createApp } from './app.js';
 import { loadConfig } from './config/index.js';
 import { checkUpstreamHosts } from './proxy/ssrf-guard.js';
 import { closeRedis, connectRedis, createRedisBackend, createRedisClient } from './ratelimit/redis.js';
+import type { Redis } from 'ioredis';
 import { createLogger, type Logger } from './utils/logger.js';
 
 export interface ShutdownOptions {
@@ -100,8 +101,14 @@ export function setupGracefulShutdown(
 
 /** Wire config → safety checks → logger → app → listen. Async because the
  * upstream-host DNS check (SSRF layer 2) runs before the port opens. Throws
- * on invalid config or unsafe upstreams (fail fast). */
-export async function startServer(): Promise<{ server: Server; logger: Logger }> {
+ * on invalid config or unsafe upstreams (fail fast). Returns the Redis
+ * client (if any) so tests can release it — the process owns it otherwise. */
+export async function startServer(): Promise<{
+  server: Server;
+  logger: Logger;
+  redisClient: Redis | null;
+  shutdown: (signal?: string) => Promise<void>;
+}> {
   // The ONLY process.env read outside tests — config module owns the rest.
   const config = loadConfig();
   const logger = createLogger(config.logLevel);
@@ -141,7 +148,7 @@ export async function startServer(): Promise<{ server: Server; logger: Logger }>
     logger.info({ port: config.port, env: config.env }, 'Secure API Gateway listening');
   });
 
-  setupGracefulShutdown(server, logger, {
+  const shutdown = setupGracefulShutdown(server, logger, {
     shutdownTimeoutMs: config.shutdownTimeoutMs,
     ...(redisClient !== null
       ? {
@@ -152,5 +159,5 @@ export async function startServer(): Promise<{ server: Server; logger: Logger }>
       : {}),
   });
 
-  return { server, logger };
+  return { server, logger, redisClient, shutdown };
 }

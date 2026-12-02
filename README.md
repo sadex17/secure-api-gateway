@@ -39,11 +39,13 @@ CONTRIBUTING.md / SECURITY.md / CHANGELOG.md  Contributor and release docs
 cp .env.example .env   # never commit .env
 npm ci
 npm run typecheck && npm run lint && npm test
+npm run test:coverage   # enforce coverage floors (see docs/testing.md)
 npm run dev
 curl localhost:3000/health
 ```
 
-Today: `npm` scripts do not exist yet — Phase 1 creates them.
+See `docs/testing.md` for the test layout (unit/integration projects),
+coverage floors, and determinism rules.
 
 ## Runtime configuration (planned)
 

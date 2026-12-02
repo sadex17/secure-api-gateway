@@ -11,14 +11,15 @@ import { GatewayError } from '../../src/middleware/error-handler.js';
 class FakeBackend implements CounterBackend {
   readonly counts = new Map<string, number>();
   calls = 0;
-  fail = false;
+  /** Set to true for a generic failure, or any value to reject with it verbatim. */
+  fail: unknown = false;
 
   constructor(private readonly now: () => number) {}
 
   async incrWithTtl(key: string, windowMs: number): Promise<{ count: number; ttlMs: number }> {
     this.calls += 1;
-    if (this.fail) {
-      throw new Error('redis down');
+    if (this.fail !== false) {
+      throw this.fail === true ? new Error('redis down') : this.fail;
     }
     const count = (this.counts.get(key) ?? 0) + 1;
     this.counts.set(key, count);
@@ -90,6 +91,25 @@ describe('FixedWindowLimiter', () => {
     expect(sanitizeDimension('')).toBe('unknown');
     const { limiter } = setup();
     expect(limiter.buildKey('/api', 'ip', 60_000)).toContain('/api:ip:');
+  });
+
+  it('fail-open without a logger never crashes (degraded, silent)', async () => {
+    const backend = new FakeBackend(() => 1_000_000);
+    backend.fail = true;
+    const limiter = new FixedWindowLimiter(backend, { onError: 'fail-open' });
+    expect(await limiter.check('/api', '1.2.3.4', POLICY)).toEqual({ allowed: true, degraded: true });
+  });
+
+  it('handles non-Error backend failures without leaking internals', async () => {
+    const backend = new FakeBackend(() => 1_000_000);
+    backend.fail = 'string chaos';
+    const logged: unknown[] = [];
+    const limiter = new FixedWindowLimiter(backend, {
+      onError: 'fail-open',
+      logger: { error: (obj: Record<string, unknown>) => logged.push(obj) },
+    });
+    expect(await limiter.check('/api', '1.2.3.4', POLICY)).toEqual({ allowed: true, degraded: true });
+    expect(String(JSON.stringify(logged[0]))).toContain('string chaos');
   });
 
   it('fail-open: serves degraded (no quota) and logs loudly when Redis fails', async () => {

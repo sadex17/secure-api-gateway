@@ -479,3 +479,86 @@ describe('loadConfig CORS, IP controls, and trust proxy', () => {
     expect(() => loadConfig({ TRUST_PROXY: value })).toThrow(/TRUST_PROXY/);
   });
 });
+
+describe('loadConfig API key record validation', () => {
+  const publicTarget = 'http://203.0.113.10:4000';
+  const route = JSON.stringify({ routes: [{ prefix: '/svc', target: publicTarget, auth: 'apikey' }] });
+  const goodHash = `sha256:${createHash('sha256').update('sk-real-key', 'utf8').digest('hex')}`;
+  const keys = (k: unknown) => JSON.stringify({ keys: k });
+
+  it.each([
+    ['scopes not an array', [{ id: 'a', hash: goodHash, scopes: 'admin' }]],
+    ['empty scope string', [{ id: 'a', hash: goodHash, scopes: [''] }]],
+    ['non-string scope', [{ id: 'a', hash: goodHash, scopes: [42] }]],
+    ['non-boolean revoked', [{ id: 'a', hash: goodHash, revoked: 'yes' }]],
+    ['missing id', [{ hash: goodHash }]],
+    ['empty id', [{ id: '  ', hash: goodHash }]],
+    ['non-object entry', ['nope']],
+  ])('rejects %s', (_label, k) => {
+    expect(() => loadConfig({ API_KEYS: keys(k), UPSTREAMS: route })).toThrow(/API_KEYS/);
+  });
+});
+
+describe('loadConfig JWT key source validation', () => {
+  const publicTarget = 'http://203.0.113.10:4000';
+  const route = JSON.stringify({ routes: [{ prefix: '/api', target: publicTarget, auth: 'jwt' }] });
+  const base = { JWT_ISSUER: 'https://issuer.test', JWT_AUDIENCE: 'gateway-test' };
+
+  it('rejects unparsable PEM public keys at boot (not on first request)', () => {
+    expect(() => loadConfig({ ...base, JWT_PUBLIC_KEY: 'not-a-pem', UPSTREAMS: route })).toThrow(/parseable PEM/);
+  });
+
+  it('rejects non-numeric clock skew', () => {
+    expect(() =>
+      loadConfig({ ...base, JWT_PUBLIC_KEY: 'x', JWT_CLOCK_SKEW_SECONDS: 'soon', UPSTREAMS: route }),
+    ).toThrow(/JWT_CLOCK_SKEW_SECONDS/);
+  });
+
+  it('rejects malformed JWKS URIs', () => {
+    expect(() => loadConfig({ ...base, JWT_JWKS_URI: 'not a url', UPSTREAMS: route })).toThrow(/JWT_JWKS_URI/);
+  });
+
+  it('rejects private JWKS hosts without the dev override', () => {
+    expect(() =>
+      loadConfig({ ...base, JWT_JWKS_URI: 'https://169.254.169.254/jwks.json', UPSTREAMS: route }),
+    ).toThrow(/private address/);
+  });
+});
+
+describe('loadConfig remaining validation branches', () => {
+  const publicTarget = 'http://203.0.113.10:4000';
+
+  it('rejects unparsable REDIS_URL when rate limiting is used', () => {
+    expect(() =>
+      loadConfig({
+        REDIS_URL: '::::',
+        UPSTREAMS: JSON.stringify({ routes: [{ prefix: '/api', target: publicTarget, ratelimit: { windowMs: 1000, max: 5 } }] }),
+      }),
+    ).toThrow(/REDIS_URL/);
+  });
+
+  it('parses the jwt shorthand string policy', () => {
+    const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const pem = publicKey.export({ format: 'pem', type: 'spki' }).toString();
+    const config = loadConfig({
+      JWT_ISSUER: 'https://issuer.test',
+      JWT_AUDIENCE: 'gateway-test',
+      JWT_PUBLIC_KEY: pem,
+      UPSTREAMS: JSON.stringify({ routes: [{ prefix: '/api', target: publicTarget, auth: 'jwt' }] }),
+    });
+    expect(config.upstreams[0]?.auth).toEqual({ scheme: 'jwt', scopes: [] });
+  });
+
+  it('rejects duplicate route prefixes in a dedicated table', () => {
+    expect(() =>
+      loadConfig({
+        UPSTREAMS: JSON.stringify({
+          routes: [
+            { prefix: '/api', target: publicTarget },
+            { prefix: '/api', target: 'http://203.0.113.11:4000' },
+          ],
+        }),
+      }),
+    ).toThrow(/duplicate prefix/);
+  });
+});

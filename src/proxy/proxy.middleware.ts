@@ -32,6 +32,41 @@ export function mapProxyError(err: { code?: unknown; message?: unknown }): Proxy
 }
 
 /**
+ * Write the proxy failure response. Pure response-shaping (no I/O beyond
+ * the given res), so every branch is unit-testable: fresh JSON error,
+ * best-effort end on already-sent headers, destroy for non-HTTP sockets.
+ * Messages stay generic — upstream internals live in server logs only.
+ */
+export function writeProxyErrorResponse(res: unknown, mapping: ProxyErrorMapping): void {
+  const payload = JSON.stringify({
+    error: {
+      code: mapping.code,
+      message: mapping.status === 504 ? 'Gateway Timeout' : 'Bad Gateway',
+    },
+  });
+  if (typeof (res as Response).writeHead === 'function') {
+    const serverRes = res as unknown as Response;
+    if (!serverRes.headersSent) {
+      serverRes.writeHead(mapping.status, { 'Content-Type': 'application/json' });
+      serverRes.end(payload);
+    } else {
+      try {
+        serverRes.end();
+      } catch {
+        // Best effort: the client already has a partial response.
+      }
+    }
+  } else {
+    // Non-HTTP (e.g. upgrade socket) failure: just tear it down.
+    try {
+      (res as net.Socket).destroy();
+    } catch {
+      // Best effort.
+    }
+  }
+}
+
+/**
  * Hop-by-hop headers govern a single transport leg and must never be
  * forwarded to the next hop. `upgrade` is stripped deliberately: WebSocket
  * proxying is future work, and half-upgraded sockets complicate shutdown.
@@ -46,6 +81,43 @@ const HOP_BY_HOP_HEADERS = [
   'transfer-encoding',
   'upgrade',
 ];
+
+export interface ProxyRequestState {
+  timedOut: boolean;
+  proxyReq?: http.ClientRequest;
+}
+
+/**
+ * Builds the proxyReq handler: tracks the upstream request for the gateway
+ * timeout, strips hop-by-hop headers, propagates the request id, then
+ * re-serializes the parsed body LAST (write() flushes headers). Exported
+ * for unit tests — the re-emit skip and header order are easy to regress.
+ */
+export function createProxyReqHandler(
+  pending: WeakMap<object, ProxyRequestState>,
+): (proxyReq: http.ClientRequest, req: http.IncomingMessage) => void {
+  return (proxyReq, req) => {
+    const state = pending.get(req);
+    if (state !== undefined) {
+      state.proxyReq = proxyReq;
+    }
+    // The proxy may re-emit proxyReq on late socket assignment, after
+    // headers already went out — mutating then throws
+    // ERR_HTTP_HEADERS_SENT. Headers are fixed at first send, so skip.
+    if (proxyReq.headersSent) {
+      return;
+    }
+    for (const header of HOP_BY_HOP_HEADERS) {
+      proxyReq.removeHeader(header);
+    }
+    const requestId = (req as unknown as Request).id;
+    if (typeof requestId === 'string' && requestId !== '') {
+      proxyReq.setHeader('X-Request-Id', requestId);
+    }
+    // LAST: write() flushes headers, so no header mutation may follow.
+    fixRequestBody(proxyReq, req);
+  };
+}
 
 /**
  * Build the proxy middleware for one configured route. Target comes ONLY
@@ -69,7 +141,7 @@ export function createUpstreamProxy(route: UpstreamRoute, logger: Logger) {
    * can never leak. No proxyTimeout option is set — it would race this
    * timer and produce an indistinguishable error.
    */
-  const pending = new WeakMap<object, { timedOut: boolean; proxyReq?: http.ClientRequest }>();
+  const pending = new WeakMap<object, ProxyRequestState>();
 
   const proxy = createProxyMiddleware({
     target: route.target,
@@ -90,27 +162,7 @@ export function createUpstreamProxy(route: UpstreamRoute, logger: Logger) {
       error: (...args: unknown[]): void => logger.error({ args }, 'proxy error'),
     },
     on: {
-      proxyReq: (proxyReq, req) => {
-        const state = pending.get(req);
-        if (state !== undefined) {
-          state.proxyReq = proxyReq;
-        }
-        // The proxy may re-emit proxyReq on late socket assignment, after
-        // headers already went out — mutating then throws
-        // ERR_HTTP_HEADERS_SENT. Headers are fixed at first send, so skip.
-        if (proxyReq.headersSent) {
-          return;
-        }
-        for (const header of HOP_BY_HOP_HEADERS) {
-          proxyReq.removeHeader(header);
-        }
-        const requestId = (req as unknown as Request).id;
-        if (typeof requestId === 'string' && requestId !== '') {
-          proxyReq.setHeader('X-Request-Id', requestId);
-        }
-        // LAST: write() flushes headers, so no header mutation may follow.
-        fixRequestBody(proxyReq, req);
-      },
+      proxyReq: createProxyReqHandler(pending),
       error: (err, req, res) => {
         const state = pending.get(req);
         pending.delete(req);
@@ -130,32 +182,7 @@ export function createUpstreamProxy(route: UpstreamRoute, logger: Logger) {
           },
           'Upstream request failed',
         );
-        const payload = JSON.stringify({
-          error: {
-            code: mapping.code,
-            message: mapping.status === 504 ? 'Gateway Timeout' : 'Bad Gateway',
-          },
-        });
-        if (typeof (res as Response).writeHead === 'function') {
-          const serverRes = res as unknown as Response;
-          if (!serverRes.headersSent) {
-            serverRes.writeHead(mapping.status, { 'Content-Type': 'application/json' });
-            serverRes.end(payload);
-          } else {
-            try {
-              serverRes.end();
-            } catch {
-              // Best effort: the client already has a partial response.
-            }
-          }
-        } else {
-          // Non-HTTP (e.g. upgrade socket) failure: just tear it down.
-          try {
-            (res as net.Socket).destroy();
-          } catch {
-            // Best effort.
-          }
-        }
+        writeProxyErrorResponse(res, mapping);
       },
     },
   });
@@ -166,7 +193,7 @@ export function createUpstreamProxy(route: UpstreamRoute, logger: Logger) {
   // The timer is unref'd (never keeps the process alive) and cleared on
   // response finish/close.
   return (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    const state = { timedOut: false, proxyReq: undefined as http.ClientRequest | undefined };
+    const state: ProxyRequestState = { timedOut: false, proxyReq: undefined };
     pending.set(req, state);
     const timer = setTimeout(() => {
       state.timedOut = true;

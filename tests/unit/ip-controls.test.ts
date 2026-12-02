@@ -41,10 +41,12 @@ describe('ipMatchesList', () => {
     expect(ipMatchesList('8.8.8.8', ['0.0.0.0/0'])).toBe(true);
   });
 
-  it('never matches garbage (validation rejects it at boot; matcher stays safe)', () => {
+  it('never matches garbage against real addresses (validation rejects it at boot)', () => {
     expect(ipMatchesList('1.2.3.4', ['not-an-ip'])).toBe(false);
     expect(ipMatchesList('1.2.3.4', ['10.0.0.0/99'])).toBe(false);
     expect(ipMatchesList('1.2.3.4', [''])).toBe(false);
+    expect(ipMatchesList('1.2.3.4', ['a.b.c.d'])).toBe(false);
+    expect(ipMatchesList('999.1.1.1', ['10.0.0.0/8'])).toBe(false); // out-of-range octet: no match, no crash
   });
 });
 
@@ -73,6 +75,8 @@ describe('assertValidIpList', () => {
     ['not an ip', ['nope']],
     ['bad octet', ['999.1.1.1']],
     ['bad mask', ['10.0.0.0/33']],
+    ['non-IP base', ['999.1.1.1/24']],
+    ['empty mask (must never mean /0 match-all)', ['10.0.0.1/']],
     ['negative mask', ['10.0.0.0/-1']],
     ['ipv6 CIDR', ['fe80::/10']],
     ['empty entry', ['10.0.0.1', '']],

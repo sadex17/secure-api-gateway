@@ -39,13 +39,16 @@ function ipv4ToInt(ip: string): number | null {
 }
 
 function parseCidrV4(entry: string): { base: number; maskBits: number } | null {
+  // Only called when entry contains '/'. An empty mask ("10.0.0.1/") must
+  // NOT parse as /0 (match-all) — that would turn a typo into allow-the-world.
   const slash = entry.indexOf('/');
-  if (slash === -1) {
+  const maskText = entry.slice(slash + 1);
+  if (!/^\d+$/.test(maskText)) {
     return null;
   }
   const base = ipv4ToInt(entry.slice(0, slash));
-  const maskBits = Number(entry.slice(slash + 1));
-  if (base === null || !Number.isInteger(maskBits) || maskBits < 0 || maskBits > 32) {
+  const maskBits = Number(maskText); // digits-only per the check above: always a non-negative integer
+  if (base === null || maskBits > 32) {
     return null;
   }
   return { base, maskBits };

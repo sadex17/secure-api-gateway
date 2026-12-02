@@ -41,6 +41,13 @@ once releases begin (Phase 11).
   check-free, and proven log redaction (secret shapes asserted redacted
   in tests). Zero new dependencies.
 
+- Phase 8 automated testing: Vitest `unit`/`integration` projects,
+  V8 coverage with enforced floors (97 lines / 94 functions / 95 branches
+  / 96 statements, ratchet rule), `REDIS_TEST_URL`-gated live-Redis
+  contract test, determinism rules and accepted-gap register in
+  `docs/testing.md`. Closed coverage gaps in the Redis adapter, server
+  boot, proxy error shaping, and rate-limit edge cases.
+
 - Phase 2 reverse proxy: config-driven `UPSTREAMS` route table with prefix
   routing, strip/preserve path rewrite, per-route timeouts, SSRF guard
   (literal-IP block + startup DNS check, `ALLOW_PRIVATE_UPSTREAMS` dev

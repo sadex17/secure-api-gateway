@@ -23,15 +23,14 @@ export interface CheckResults {
 }
 
 function withTimeout(promise: Promise<unknown>, ms: number, what: string): Promise<unknown> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  // The clear handle is captured unconditionally — no "timer may be
+  // undefined" branch to cover. The timeout always fires or is cleared.
+  let clear: () => void = () => undefined;
   const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms}ms`)), ms);
+    const timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms}ms`)), ms);
+    clear = () => clearTimeout(timer);
   });
-  return Promise.race([promise, timeout]).finally(() => {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
-  });
+  return Promise.race([promise, timeout]).finally(() => clear());
 }
 
 /**
@@ -80,6 +79,18 @@ export function createRedisCheck(client: RedisPinger): DependencyCheck {
 }
 
 /**
+ * Port resolution for upstream targets: explicit port wins, otherwise the
+ * scheme default. Pure function — unit-tested without touching the network.
+ */
+export function resolveUpstreamPort(target: string): number {
+  const url = new URL(target);
+  if (url.port !== '') {
+    return Number(url.port);
+  }
+  return url.protocol === 'https:' ? 443 : 80;
+}
+
+/**
  * Upstream reachability: one TCP connect per configured target (concurrent).
  * TCP — not HTTP — deliberately: it proves network reachability without
  * depending on upstream HTTP semantics, and it costs one handshake per
@@ -94,8 +105,7 @@ export function createUpstreamCheck(targets: readonly string[]): DependencyCheck
         (target) =>
           new Promise<void>((resolve, reject) => {
             const url = new URL(target);
-            const port = url.port !== '' ? Number(url.port) : url.protocol === 'https:' ? 443 : 80;
-            const socket = connect({ host: url.hostname, port });
+            const socket = connect({ host: url.hostname, port: resolveUpstreamPort(target) });
             const done = (err?: Error): void => {
               socket.destroy();
               if (err !== undefined) {

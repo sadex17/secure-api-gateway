@@ -139,9 +139,8 @@ export function createJwtVerifier(config: JwtConfig, logger: VerifyLogger | Logg
           throw new Error('no key source configured');
         }
       } catch (err) {
-        if (err instanceof GatewayError) {
-          throw err;
-        }
+        // Key resolution only throws plain Errors (bad kid, DNS, JWKS) —
+        // verification errors are handled in the verify() try below.
         logger.warn({ reason: err instanceof Error ? err.message : String(err) }, 'JWT rejected: key resolution failed');
         throw new GatewayError(401, 'INVALID_TOKEN', 'Unauthenticated');
       }

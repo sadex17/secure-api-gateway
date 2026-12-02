@@ -28,12 +28,12 @@ function baseConfig(overrides: Partial<JwtConfig> = {}): JwtConfig {
 
 function sign(
   payload: Record<string, unknown> = { sub: 'user-1' },
-  options: { key?: string; alg?: 'RS256' | 'HS256'; kid?: string; issuer?: string | null; audience?: string | null; expiresIn?: SignOptions['expiresIn'] } = {},
+  options: { key?: string; alg?: 'RS256' | 'HS256'; kid?: string | null; issuer?: string | null; audience?: string | null; expiresIn?: SignOptions['expiresIn'] } = {},
 ): string {
   const { key = PRIVATE_PEM, alg = 'RS256', kid = 'test-key', issuer = ISSUER, audience = AUDIENCE, expiresIn = '1h' } = options;
   return jwt.sign(payload, alg === 'HS256' ? 'shared-secret' : key, {
     algorithm: alg,
-    ...(kid !== undefined ? { keyid: kid } : {}),
+    ...(kid !== null ? { keyid: kid } : {}),
     ...(issuer !== null ? { issuer } : {}),
     ...(audience !== null ? { audience } : {}),
     expiresIn,
@@ -72,6 +72,14 @@ describe('createJwtVerifier (static key)', () => {
     const verifier = createJwtVerifier(baseConfig(), silentLogger);
     const principal = await verifier.verify(sign({ sub: 'user-1' }));
     expect(principal.scopes).toEqual([]);
+  });
+
+  it('rejects tokens with an empty sub (present but meaningless)', async () => {
+    const verifier = createJwtVerifier(baseConfig(), silentLogger);
+    expect(await codeOf(verifier.verify(sign({ sub: '' })))).toEqual({
+      status: 401,
+      code: 'INVALID_TOKEN',
+    });
   });
 
   it('rejects expired tokens with TOKEN_EXPIRED', async () => {
@@ -144,6 +152,42 @@ describe('createJwtVerifier (static key)', () => {
     const verifier = createJwtVerifier(baseConfig(), silentLogger);
     const principal = await verifier.verify(sign({ sub: 'user-1' }, { kid: 'unknown-kid' }));
     expect(principal.sub).toBe('user-1');
+  });
+
+  it('rejects tokens with an empty kid when JWKS is configured', async () => {
+    const verifier = createJwtVerifier(
+      baseConfig({ jwksUri: 'https://jwks.test/.well-known/jwks.json', publicKeyPem: undefined }),
+      silentLogger,
+    );
+    expect(await codeOf(verifier.verify(sign({ sub: 'user-1' }, { kid: '' })))).toEqual({
+      status: 401,
+      code: 'INVALID_TOKEN',
+    });
+  });
+
+  it('rejects tokens without a kid when JWKS is configured (kid is mandatory there)', async () => {
+    const verifier = createJwtVerifier(
+      baseConfig({ jwksUri: 'https://jwks.test/.well-known/jwks.json', publicKeyPem: undefined }),
+      silentLogger,
+    );
+    expect(await codeOf(verifier.verify(sign({ sub: 'user-1' }, { kid: null })))).toEqual({
+      status: 401,
+      code: 'INVALID_TOKEN',
+    });
+  });
+
+  it('fails closed when no key source is configured at all', async () => {
+    const withoutKey: JwtConfig = {
+      issuer: ISSUER,
+      audience: AUDIENCE,
+      algorithms: ['RS256'],
+      clockSkewSeconds: 0,
+    };
+    const verifier = createJwtVerifier(withoutKey, silentLogger);
+    expect(await codeOf(verifier.verify(sign({ sub: 'user-1' })))).toEqual({
+      status: 401,
+      code: 'INVALID_TOKEN',
+    });
   });
 
   it('generic messages never leak token details', async () => {

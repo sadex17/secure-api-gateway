@@ -46,6 +46,12 @@ describe('isPrivateIpLiteral', () => {
 });
 
 describe('checkUpstreamHosts (SSRF layer 2: startup DNS check)', () => {
+  it('rejects literal private targets even when called directly (defense in depth)', async () => {
+    await expect(
+      checkUpstreamHosts([route('http://127.0.0.1:4000')], { allowPrivate: false }),
+    ).rejects.toThrow(/private address/);
+  });
+
   it('passes a public literal IP without any DNS lookup', async () => {
     // Numeric IPs resolve without touching DNS — deterministic in any sandbox.
     await expect(

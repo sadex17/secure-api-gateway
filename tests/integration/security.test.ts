@@ -85,6 +85,16 @@ describe('network protections integration (stub upstream, loopback client)', () 
       expect(response.headers['access-control-allow-origin']).toBeUndefined();
       expect(response.status).not.toBe(204);
     });
+
+    it('omits Allow-Headers when the preflight requests none (no empty header)', async () => {
+      const response = await request(secApp())
+        .options('/api/data')
+        .set('Origin', ORIGIN)
+        .set('Access-Control-Request-Method', 'GET')
+        .set('Access-Control-Request-Headers', '   ');
+      expect(response.status).toBe(204);
+      expect(response.headers['access-control-allow-headers']).toBeUndefined();
+    });
   });
 
   describe('IP controls', () => {

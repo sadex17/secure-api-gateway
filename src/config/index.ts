@@ -15,6 +15,7 @@ import {
   type JwtConfig,
 } from '../auth/jwt.js';
 import { type ApiKeyRecord } from '../auth/apikey.js';
+import { assertValidIpList } from '../middleware/ip-controls.js';
 import {
   type RateLimitKeyBy,
   type RateLimitOnError,
@@ -85,6 +86,17 @@ export interface GatewayConfig {
    * See ADR 0006 for the rationale.
    */
   readonly rateLimitOnError: RateLimitOnError;
+  /**
+   * Exact CORS origins (`https://app.example.com`). Empty = never emit
+   * CORS headers (safest default for an API gateway).
+   */
+  readonly corsOrigins: readonly string[];
+  /**
+   * Global IP controls. Deny wins; empty allow-list allows all. Applies to
+   * every route including health endpoints — include your probers.
+   */
+  readonly ipAllowlist: readonly string[];
+  readonly ipDenylist: readonly string[];
   /**
    * Dev-only escape hatch: allow loopback/private/link-local upstream
    * targets. NEVER true in production — it disables the SSRF guard. When
@@ -493,6 +505,46 @@ function parseApiKeys(env: NodeJS.ProcessEnv, apiKeyRequired: boolean): readonly
 }
 
 /**
+ * CORS origins: exact `scheme://host[:port]` values, stored normalized.
+ * Anything else (paths, wildcards, credentials, garbage) fails fast — a
+ * sloppy origin entry silently breaking browsers is worse than a boot error.
+ */
+function parseCorsOrigins(raw: string | undefined): readonly string[] {
+  if (raw === undefined || raw.trim() === '') {
+    return [];
+  }
+  return raw.split(',').map((entry) => {
+    const origin = entry.trim();
+    let url: URL;
+    try {
+      url = new URL(origin);
+    } catch {
+      throw new Error(`Invalid CORS_ORIGINS: ${JSON.stringify(origin)} is not a valid origin`);
+    }
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username !== '' || url.pathname !== '/' || url.search !== '' || url.hash !== '') {
+      throw new Error(
+        `Invalid CORS_ORIGINS: ${JSON.stringify(origin)} must be a bare origin like "https://app.example.com"`,
+      );
+    }
+    return url.origin;
+  }).filter((origin) => origin !== '');
+}
+
+/**
+ * IP allow/deny lists: comma-separated literals or IPv4 CIDR. Empty
+ * segments are dropped (trailing commas are harmless); everything else
+ * must be matchable or boot fails.
+ */
+function parseIpList(name: string, raw: string | undefined): readonly string[] {
+  if (raw === undefined || raw.trim() === '') {
+    return [];
+  }
+  const entries = raw.split(',').map((entry) => entry.trim()).filter((entry) => entry !== '');
+  assertValidIpList(name, entries);
+  return entries;
+}
+
+/**
  * Parse the UPSTREAMS route table. Throws naming the variable and route.
  */
 function parseUpstreamTable(
@@ -541,6 +593,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
   );
   const allowPrivateUpstreams =
     (env['ALLOW_PRIVATE_UPSTREAMS'] ?? '').trim().toLowerCase() === 'true';
+  const trustProxy = (env['TRUST_PROXY'] ?? DEFAULTS.trustProxy).trim();
+  // Sanity check, not full validation: quotes/semicolons/backslashes never
+  // appear in legitimate `trust proxy` syntax (hops, IPs, CIDRs, names).
+  // Rejecting them fails fast on typos instead of trusting the wrong hops.
+  if (/['";\\]/.test(trustProxy)) {
+    throw new Error('Invalid TRUST_PROXY: must be hop count, IPs/CIDRs, or names (no quotes or semicolons)');
+  }
   const upstreams = parseUpstreamTable(env['UPSTREAMS'], upstreamTimeoutMs, allowPrivateUpstreams);
   const jwtRequired = upstreams.some((route) => route.auth.scheme === 'jwt');
   const apiKeyRequired = upstreams.some((route) => route.auth.scheme === 'apikey');
@@ -549,7 +608,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
     env: parseEnum('NODE_ENV', env['NODE_ENV'], ['development', 'test', 'production'] as const, DEFAULTS.env),
     port: parsePort(env['PORT']),
     logLevel: parseEnum('LOG_LEVEL', env['LOG_LEVEL'], ['debug', 'info', 'warn', 'error'] as const, DEFAULTS.logLevel),
-    trustProxy: (env['TRUST_PROXY'] ?? DEFAULTS.trustProxy).trim(),
+    trustProxy,
     bodyLimit: parseBodyLimit(env['BODY_LIMIT']),
     upstreamTimeoutMs,
     shutdownTimeoutMs: parsePositiveInt('SHUTDOWN_TIMEOUT_MS', env['SHUTDOWN_TIMEOUT_MS'], DEFAULTS.shutdownTimeoutMs),
@@ -563,6 +622,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): GatewayConfig 
       ['fail-open', 'fail-closed'] as const,
       'fail-open',
     ),
+    corsOrigins: parseCorsOrigins(env['CORS_ORIGINS']),
+    ipAllowlist: parseIpList('IP_ALLOWLIST', env['IP_ALLOWLIST']),
+    ipDenylist: parseIpList('IP_DENYLIST', env['IP_DENYLIST']),
     allowPrivateUpstreams,
   };
   return Object.freeze(config);

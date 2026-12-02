@@ -64,7 +64,7 @@ describe('rate limiting HTTP integration (fake backend, stub upstream)', () => {
       UPSTREAMS: JSON.stringify({
         routes: [
           { prefix: '/limited', target: `http://127.0.0.1:${upstreamPort}`, ratelimit: { windowMs: 60_000, max: 2 } },
-          { prefix: '/quick', target: `http://127.0.0.1:${upstreamPort}`, ratelimit: { windowMs: 300, max: 1 } },
+          { prefix: '/quick', target: `http://127.0.0.1:${upstreamPort}`, ratelimit: { windowMs: 2000, max: 1 } },
           { prefix: '/guarded', target: `http://127.0.0.1:${upstreamPort}`, auth: 'apikey', ratelimit: { windowMs: 60_000, max: 1 } },
           { prefix: '/byprincipal', target: `http://127.0.0.1:${upstreamPort}`, auth: 'apikey', ratelimit: { windowMs: 60_000, max: 1, keyBy: 'principal' } },
           { prefix: '/open', target: `http://127.0.0.1:${upstreamPort}` },
@@ -96,7 +96,10 @@ describe('rate limiting HTTP integration (fake backend, stub upstream)', () => {
     const app = limitedApp();
     expect((await request(app).get('/quick/a')).status).toBe(200);
     expect((await request(app).get('/quick/a')).status).toBe(429);
-    await new Promise((resolve) => setTimeout(resolve, 450));
+    // Generous sleep: this sandbox is heavily throttled, so the margin
+    // between window (2s) and sleep (2.6s) must dwarf scheduling jitter.
+    // Window rollover itself is pinned deterministically in unit tests.
+    await new Promise((resolve) => setTimeout(resolve, 2600));
     expect((await request(app).get('/quick/a')).status).toBe(200);
   });
 

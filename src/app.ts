@@ -8,6 +8,8 @@ import { requireRateLimit } from './middleware/rate-limit.js';
 import { FixedWindowLimiter, type CounterBackend } from './ratelimit/limiter.js';
 import { requireAuth } from './middleware/require-auth.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
+import { cors } from './middleware/cors.js';
+import { ipControls } from './middleware/ip-controls.js';
 import { requestId } from './middleware/request-id.js';
 import { requestLogger } from './middleware/request-logger.js';
 import { createUpstreamProxy } from './proxy/proxy.middleware.js';
@@ -35,10 +37,16 @@ export interface CreateAppOptions {
  * test fast, parallel-safe, and free of "port already in use" flakes.
  *
  * Middleware order is a security decision — do not reorder casually:
- * request id → request logging → security headers → JSON body limit →
- * local routes (/ and health) → upstream proxies → 404 → central error
- * handler. Local routes come BEFORE proxies on purpose: even a catch-all
- * "/" upstream can never shadow /health or /ready.
+ * request id → request logging → security headers → IP controls → CORS →
+ * JSON body limit → local routes (/ and health) → per-route auth →
+ * per-route rate limit → upstream proxy → 404 → central error handler.
+ * Rationale: network-level rejects (IP) cost least and run first; CORS
+ * preflights short-circuit before auth (browsers omit credentials on
+ * preflights); bounded body parsing precedes any handler/proxy work;
+ * auth precedes rate limiting (rejected callers consume no quota) and both
+ * precede proxying (denied requests never touch upstreams). Local routes
+ * come BEFORE proxies on purpose: even a catch-all "/" upstream can
+ * never shadow /health or /ready.
  */
 export function createApp(options: CreateAppOptions): Express {
   const { config, logger } = options;
@@ -55,6 +63,10 @@ export function createApp(options: CreateAppOptions): Express {
   app.use(requestLogger(logger));
   // Sensible secure headers (HSTS, noSniff, same-origin policies, ...).
   app.use(helmet());
+  // Network edge: IP allow/deny first (cheapest reject), then CORS.
+  // Preflights short-circuit here — they never reach auth or upstreams.
+  app.use(ipControls(config.ipAllowlist, config.ipDenylist));
+  app.use(cors(config.corsOrigins));
   // Bounded JSON parsing — oversized bodies are rejected (413) before any
   // handler or upstream proxy logic sees them.
   app.use(express.json({ limit: config.bodyLimit }));

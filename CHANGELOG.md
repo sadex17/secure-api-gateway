@@ -28,6 +28,12 @@ once releases begin (Phase 11).
   and deterministic tests through a storage seam (live-Redis contract
   test gated on `REDIS_TEST_URL`).
 
+- Phase 6 edge security: exact-origin CORS allow-list (empty by default,
+  preflights short-circuit before auth), global IP allow/deny lists
+  (deny wins, IPv4 CIDR, spoof-resistant by default), trust-proxy sanity
+  checks, and order-pinning tests (204/413/403 precede auth where they
+  must). Zero new dependencies.
+
 - Phase 2 reverse proxy: config-driven `UPSTREAMS` route table with prefix
   routing, strip/preserve path rewrite, per-route timeouts, SSRF guard
   (literal-IP block + startup DNS check, `ALLOW_PRIVATE_UPSTREAMS` dev

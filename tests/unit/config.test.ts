@@ -424,3 +424,58 @@ describe('loadConfig rate limiting', () => {
     ).toThrow(/RATELIMIT_ON_ERROR/);
   });
 });
+
+describe('loadConfig CORS, IP controls, and trust proxy', () => {
+  it('defaults to no CORS, no IP restrictions, and no trusted proxies', () => {
+    const config = loadConfig({});
+    expect(config.corsOrigins).toEqual([]);
+    expect(config.ipAllowlist).toEqual([]);
+    expect(config.ipDenylist).toEqual([]);
+  });
+
+  it('parses and normalizes CORS origins', () => {
+    const config = loadConfig({ CORS_ORIGINS: 'https://app.example.com, https://b.test:3000/' });
+    expect(config.corsOrigins).toEqual(['https://app.example.com', 'https://b.test:3000']);
+  });
+
+  it.each([
+    ['not a url', 'not-a-url'],
+    ['wildcard', '*'],
+    ['with path', 'https://app.example.com/api'],
+    ['with credentials', 'https://user@app.example.com'],
+    ['non-http scheme', 'ftp://files.example.com'],
+  ])('rejects CORS origin %s', (_label, origin) => {
+    expect(() => loadConfig({ CORS_ORIGINS: origin })).toThrow(/CORS_ORIGINS/);
+  });
+
+  it('parses IP lists, dropping harmless empty segments', () => {
+    const config = loadConfig({ IP_ALLOWLIST: '10.0.0.1, 192.168.0.0/24,', IP_DENYLIST: '::1' });
+    expect(config.ipAllowlist).toEqual(['10.0.0.1', '192.168.0.0/24']);
+    expect(config.ipDenylist).toEqual(['::1']);
+  });
+
+  it.each([
+    ['garbage', 'nope'],
+    ['bad octet', '999.1.1.1'],
+    ['bad mask', '10.0.0.0/33'],
+    ['ipv6 CIDR', 'fe80::/10'],
+  ])('rejects IP entry %s', (_label, entry) => {
+    expect(() => loadConfig({ IP_ALLOWLIST: entry })).toThrow(/IP_ALLOWLIST/);
+    expect(() => loadConfig({ IP_DENYLIST: entry })).toThrow(/IP_DENYLIST/);
+  });
+
+  it.each([['hop count', '1'], ['names', 'loopback, 10.0.0.0/8'], ['false', 'false'], ['empty', '']])(
+    'accepts TRUST_PROXY %s',
+    (_label, value) => {
+      expect(() => loadConfig({ TRUST_PROXY: value })).not.toThrow();
+    },
+  );
+
+  it.each([
+    ['quoted', '"1"'],
+    ['semicolon', '1; rm -rf'],
+    ['injection', '1, evil"; drop'],
+  ])('rejects TRUST_PROXY %s (fail fast on typos, never trust wrong hops)', (_label, value) => {
+    expect(() => loadConfig({ TRUST_PROXY: value })).toThrow(/TRUST_PROXY/);
+  });
+});

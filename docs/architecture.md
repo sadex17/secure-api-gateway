@@ -45,14 +45,15 @@ gateway itself and never proxied.
 ## 3. Request lifecycle (middleware order is a security decision)
 
 1. Request id + structured access log entry.
-2. CORS preflight handling (allow-listed origins only).
-3. Body size limit + parsing.
-4. IP allow/deny check.
-5. Authentication (JWT and/or API key, per route).
-6. Authorization (route scope check).
-7. Rate limiting (Redis-backed; local failsafe documented).
-8. Reverse proxy to configured upstream (timeouts, header hygiene).
-9. Central error mapper → safe HTTP response.
+2. Security headers (helmet: HSTS, noSniff, same-origin policies).
+3. IP allow/deny check (cheapest reject runs first; deny wins).
+4. CORS (allow-listed origins only; preflights short-circuit here, before auth).
+5. Body size limit + parsing.
+6. Local routes (/ and health — never proxied).
+7. Authentication (JWT / API key, per route) + authorization (scope check).
+8. Rate limiting (Redis-backed; fail-open default, fail-closed optional).
+9. Reverse proxy to configured upstream (timeouts, header hygiene).
+10. 404 → central error mapper (safe JSON responses).
 
 ## 4. Technology evaluation (checked 27 Nov 2026, npm `latest`)
 

@@ -51,7 +51,7 @@ Today: `npm` scripts do not exist yet — Phase 1 creates them.
 |---|---|---|
 | `PORT` | Gateway listen port | `3000` |
 | `LOG_LEVEL` | `debug/info/warn/error` | `info` |
-| `TRUST_PROXY` | Trusted proxy hops/CIDR | `` (trust none) |
+| `TRUST_PROXY` | Trusted hops (`"1"`), IPs, CIDRs, or names. Empty = trust nothing (X-Forwarded-* ignored — spoof-proof). Must match topology. | `` (trust none) |
 | `UPSTREAMS` | Route table JSON: `{"routes":[{"prefix":"/api","target":"http://…"}]}`. Prefix match, optional `stripPrefix` (default `true`), optional per-route `timeoutMs`. Targets: http(s), no credentials, no private IPs unless override. | `` (no proxying) |
 | `ALLOW_PRIVATE_UPSTREAMS` | Dev-only SSRF-guard override (`true` = allow loopback/private targets, logs warning). Never in production. | `false` |
 | `REDIS_URL` | `redis://`/`rediss://` for rate limiting. Required when a route sets `ratelimit`; ignored otherwise. | — |
@@ -61,6 +61,8 @@ Today: `npm` scripts do not exist yet — Phase 1 creates them.
 | `JWT_CLOCK_SKEW_SECONDS` | Leeway for `exp`/`nbf`, explicit and small. | `5` |
 | `JWT_JWKS_URI` / `JWT_PUBLIC_KEY` | Key source (JWKS preferred; static PEM with `\n` newlines). One required when JWT is used. JWKS needs https (http only with the dev override). | — |
 | `API_KEYS` | Key store JSON: `{"keys":[{"id":"svc-a","hash":"sha256:…","scopes":[…],"revoked":false}]}`. Hashes only — raw keys unrecoverable. Required when a route uses `auth: "apikey"`; ignored otherwise. | — |
+| `CORS_ORIGINS` | CSV of exact origins (`https://app.example.com`). Empty = no CORS headers. Preflights short-circuit before auth. | `` (none) |
+| `IP_ALLOWLIST` / `IP_DENYLIST` | Global CSV: literal IPs or IPv4 CIDR. Deny wins; empty allow-list allows all. Applies to health endpoints too. | `` (none) |
 | `BODY_LIMIT` | Max request body | `1mb` |
 | `UPSTREAM_TIMEOUT_MS` | Proxy response timeout | `10000` |
 

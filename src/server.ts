@@ -132,6 +132,7 @@ export async function startServer(): Promise<{ server: Server; logger: Logger }>
     config,
     logger,
     ...(redisClient !== null ? { rateLimitBackend: createRedisBackend(redisClient) } : {}),
+    ...(redisClient !== null ? { redisClient } : {}),
   });
 
   const server = app.listen(config.port, () => {

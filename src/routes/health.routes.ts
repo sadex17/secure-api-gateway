@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import packageJson from '../../package.json';
+import { runChecks, type DependencyCheck } from '../health/checks.js';
+import type { Logger } from '../utils/logger.js';
 
 export interface HealthInfo {
   status: 'ok';
@@ -11,23 +13,36 @@ export interface HealthInfo {
 }
 
 export interface ReadinessInfo {
-  status: 'ready';
+  status: 'ready' | 'not-ready';
   checks: Record<string, 'pass' | 'fail'>;
   timestamp: string;
+}
+
+export interface HealthRouterDeps {
+  /** Dependency checks to run on every /ready scrape. Empty = no deps. */
+  readonly checks: readonly DependencyCheck[];
+  /**
+   * Policy-aware readiness (see ADR 0008): when false, a failed `redis`
+   * check does NOT flip overall readiness — the gateway serves degraded
+   * (fail-open) and stays in rotation. When true (fail-closed), ANY failure
+   * means not-ready. Upstream failures ALWAYS mean not-ready: without
+   * upstreams the gateway cannot serve at all.
+   */
+  readonly failClosedOnRedisDown: boolean;
+  readonly logger?: Logger;
 }
 
 /**
  * Liveness vs readiness, and why both exist:
  * - /health (liveness): "is the process alive?" Answered from memory only —
- *   no dependency checks. If this fails, orchestrators restart the process.
- * - /ready (readiness): "may this instance receive traffic?" Once the
- *   gateway gains dependencies (upstreams in Phase 2, Redis in Phase 5),
- *   each gets a real check here and ANY failure flips the answer to 503.
- *   Phase 1 has no dependencies, so `checks` is honestly empty and the
- *   answer is "ready". A fake "all healthy" with untested deps would be
- *   worse than no checks — hence the explicit empty map.
+ *   no dependency checks, ever. If this fails, orchestrators restart the
+ *   process. Never add a check here.
+ * - /ready (readiness): "may this instance receive traffic?" Runs the real
+ *   dependency checks (upstream TCP reachability, Redis ping). No configured
+ *   deps → `checks` is honestly empty → 200. Responses name check outcomes
+ *   only — never addresses, latencies, or error text.
  */
-export function createHealthRouter(): Router {
+export function createHealthRouter(deps: HealthRouterDeps = { checks: [], failClosedOnRedisDown: true }): Router {
   const router = Router();
 
   router.get('/health', (_req: Request, res: Response) => {
@@ -42,15 +57,22 @@ export function createHealthRouter(): Router {
   });
 
   router.get('/ready', (_req: Request, res: Response) => {
-    const checks: Record<string, 'pass' | 'fail'> = {};
-    // Phase 2+: add upstream reachability. Phase 5+: add Redis ping.
-    const failed = Object.values(checks).some((result) => result !== 'pass');
-    const info: ReadinessInfo = {
-      status: 'ready',
-      checks,
-      timestamp: new Date().toISOString(),
-    };
-    res.status(failed ? 503 : 200).json(info);
+    void (async () => {
+      const { results } = await runChecks(deps.checks, deps.logger);
+      const redisFailed = results['redis'] === 'fail';
+      const othersFailed = Object.entries(results).some(
+        ([name, result]) => name !== 'redis' && result === 'fail',
+      );
+      // Policy-aware: fail-open tolerates a dead Redis (degraded but
+      // serving); everything else must pass for the pod to take traffic.
+      const notReady = othersFailed || (redisFailed && deps.failClosedOnRedisDown);
+      const info: ReadinessInfo = {
+        status: notReady ? 'not-ready' : 'ready',
+        checks: results,
+        timestamp: new Date().toISOString(),
+      };
+      res.status(notReady ? 503 : 200).json(info);
+    })();
   });
 
   return router;

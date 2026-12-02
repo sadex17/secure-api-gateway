@@ -6,6 +6,7 @@ import { createJwtVerifier, type JwtVerifier } from './auth/jwt.js';
 import { createApiKeyStore, type ApiKeyStore } from './auth/apikey.js';
 import { requireRateLimit } from './middleware/rate-limit.js';
 import { FixedWindowLimiter, type CounterBackend } from './ratelimit/limiter.js';
+import { createRedisCheck, createUpstreamCheck, type DependencyCheck, type RedisPinger } from './health/checks.js';
 import { requireAuth } from './middleware/require-auth.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
 import { cors } from './middleware/cors.js';
@@ -26,6 +27,8 @@ export interface CreateAppOptions {
    * limited route may exist (wiring throws rather than running unlimited).
    */
   rateLimitBackend?: CounterBackend;
+  /** Raw Redis client for the readiness probe. Absent = no Redis check. */
+  redisClient?: RedisPinger;
 }
 
 /**
@@ -80,7 +83,21 @@ export function createApp(options: CreateAppOptions): Express {
     });
   });
 
-  app.use(createHealthRouter());
+  const healthChecks: DependencyCheck[] = [];
+  if (config.upstreams.length > 0) {
+    healthChecks.push(createUpstreamCheck(config.upstreams.map((route) => route.target)));
+  }
+  if (options.redisClient !== undefined) {
+    healthChecks.push(createRedisCheck(options.redisClient));
+  }
+
+  app.use(
+    createHealthRouter({
+      checks: healthChecks,
+      failClosedOnRedisDown: config.rateLimitOnError === 'fail-closed',
+      logger,
+    }),
+  );
 
   // Verifier is built once: the JWKS client keeps its cache/rate limiter.
   // Null when no route uses JWT — requireAuth then throws at wiring time

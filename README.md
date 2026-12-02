@@ -69,10 +69,18 @@ Today: `npm` scripts do not exist yet — Phase 1 creates them.
 Authoritative list: `.env.example`. Every variable must be documented there
 before code reads it.
 
-## Health endpoints (planned)
+## Health endpoints
 
-- `GET /health` — liveness, answered locally, never proxied.
-- `GET /ready` — readiness incl. Redis/upstream reachability.
+- `GET /health` — liveness: process alive? Answered from memory, no
+  dependency checks, ever. Never proxied, never authenticated.
+- `GET /ready` — readiness: may this instance take traffic? Runs real
+  checks (upstream TCP reachability, Redis `PING`, each bounded at 2s).
+  200 `{status:"ready", checks:{…}}` when serving; 503 `{status:
+  "not-ready"}` otherwise. Responses name outcomes only — no addresses,
+  latencies, or error text. Redis-down under `fail-open` stays ready
+  (degraded but serving); under `fail-closed` it flips to not-ready.
+  Upstream-down is always not-ready. No configured deps → honest empty
+  `checks: {}` → 200.
 
 ## Contributing / security
 

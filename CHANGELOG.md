@@ -34,6 +34,13 @@ once releases begin (Phase 11).
   checks, and order-pinning tests (204/413/403 precede auth where they
   must). Zero new dependencies.
 
+- Phase 7 logging, health, and readiness: real `/ready` dependency checks
+  (upstream TCP reachability, Redis `PING`, 2s bounds) with policy-aware
+  readiness (fail-open stays in rotation degraded; fail-closed and
+  upstream-down flip to 503), outcome-only response bodies, liveness kept
+  check-free, and proven log redaction (secret shapes asserted redacted
+  in tests). Zero new dependencies.
+
 - Phase 2 reverse proxy: config-driven `UPSTREAMS` route table with prefix
   routing, strip/preserve path rewrite, per-route timeouts, SSRF guard
   (literal-IP block + startup DNS check, `ALLOW_PRIVATE_UPSTREAMS` dev

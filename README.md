@@ -107,8 +107,7 @@ before code reads it.
   `.agents/skills/`.
 - Report vulnerabilities per `SECURITY.md` — do not open public issues for
   suspected weaknesses.
-- License: **TBD — maintainer decision required** (recommendation in the
-  Phase 0 report: MIT). No `LICENSE` file is committed until you approve.
+- License: **MIT** — see `LICENSE`.
 
 ## Links
 

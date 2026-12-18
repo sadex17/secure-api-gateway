@@ -4,12 +4,14 @@ A configurable API gateway that sits between clients and backend services:
 reverse-proxy routing with JWT / API-key auth, Redis-backed rate limiting,
 and secure defaults — built on Node.js LTS + TypeScript.
 
-> **Status: Phase 0 — engineering foundation.** No gateway code exists yet.
-> This repo currently contains the agent contract (`AGENTS.md`), project
-> skills (`.agents/skills/`), architecture docs (`docs/`), and workflow
-> scaffolding. See `docs/roadmap.md` for the phased plan.
+> **Status: Phase 8 — automated testing.** The gateway code exists and runs:
+> reverse-proxy routing with SSRF guards, JWT and API-key auth, Redis-backed
+> rate limiting, IP controls, CORS, structured logging, and `/health` +
+> `/ready` endpoints — with Vitest suites, Docker + Compose, and GitHub
+> Actions CI. See `docs/roadmap.md` for the phased plan (Phases 0–11) and
+> what remains before a versioned release.
 
-## What it will do (roadmap)
+## What it does
 
 - Reverse-proxy routing with SSRF guards and timeouts (Phase 2).
 - JWT authentication (Phase 3) and API-key authentication (Phase 4).
@@ -33,7 +35,7 @@ CONTRIBUTING.md / SECURITY.md / CHANGELOG.md  Contributor and release docs
 .env.example               All runtime config placeholders (no secrets)
 ```
 
-## Quickstart (once Phase 1 lands)
+## Quickstart
 
 ```bash
 cp .env.example .env   # never commit .env
@@ -62,7 +64,7 @@ secrets in layers, `/health` healthcheck — see
 `docs/architecture-decisions/0009-docker.md`. Compose values are local-dev
 only; production needs real origins, https JWKS, and no dev overrides
 (see `.env.example`).
-## Runtime configuration (planned)
+## Runtime configuration
 
 | Variable | Purpose | Default (proposal) |
 |---|---|---|

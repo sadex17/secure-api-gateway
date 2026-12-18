@@ -4,7 +4,7 @@ A configurable API gateway that sits between clients and backend services:
 reverse-proxy routing with JWT / API-key auth, Redis-backed rate limiting,
 and secure defaults — built on Node.js LTS + TypeScript.
 
-> **Status: Phase 8 — automated testing.** The gateway code exists and runs:
+> **Status: Phase 10 — CI and DevSecOps.** The gateway code exists and runs:
 > reverse-proxy routing with SSRF guards, JWT and API-key auth, Redis-backed
 > rate limiting, IP controls, CORS, structured logging, and `/health` +
 > `/ready` endpoints — with Vitest suites, Docker + Compose, and GitHub

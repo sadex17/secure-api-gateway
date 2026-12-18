@@ -17,15 +17,15 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/sdx-rf17/secure-api-gateway.git"
+    "url": "git+https://github.com/sadex17/secure-api-gateway.git"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "bugs": {
-    "url": "https://github.com/sdx-rf17/secure-api-gateway/issues"
+    "url": "https://github.com/sadex17/secure-api-gateway/issues"
   },
-  "homepage": "https://github.com/sdx-rf17/secure-api-gateway#readme",
+  "homepage": "https://github.com/sadex17/secure-api-gateway#readme",
   "dependencies": {
     "express": "^5.3.0",
     "helmet": "^8.3.0",

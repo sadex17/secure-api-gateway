@@ -12,7 +12,7 @@ How to work in this repository, from first clone to merged change.
 ## 2. First-time setup (from Phase 1 onward)
 
 ```bash
-git clone https://github.com/sdx-rf17/secure-api-gateway.git
+git clone https://github.com/sadex17/secure-api-gateway.git
 cd secure-api-gateway
 cp .env.example .env   # fill in local values; .env is gitignored
 npm ci

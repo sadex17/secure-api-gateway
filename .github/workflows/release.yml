@@ -1,0 +1,67 @@
+# Release: publish the versioned gateway image to Docker Hub.
+#
+# Trigger: maintainer pushes an immutable tag `vX.Y.Z` (e.g. `v1.0.0`).
+# Produces `sdx17/secure-api-gateway:<X.Y.Z>` (canonical — matches the git
+# tag, CHANGELOG.md, and package.json) AND `:latest` (same digest,
+# convenience only — never latest-only, see
+# docs/architecture-decisions/0011-release.md).
+# Design notes (see docs/release.md):
+# - `permissions: contents: read`; registry auth uses GitHub Secrets
+#   (DOCKERHUB_USERNAME + DOCKERHUB_TOKEN, a scoped access token) piped via
+#   stdin so the token never appears in logs.
+# - Action pins reuse the Phase 10 set (checkout v7.0.1, setup-node v7.2.0,
+#   buildx v4.4.1, build-push v7.4.0). Login uses the stock `docker` CLI —
+#   no extra action to pin or audit.
+# - Nothing publishes from branches or PRs: tag pushes only, and tags are
+#   cut by the maintainer after CI is green on `main`.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: build and push versioned image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 22
+      - uses: docker/setup-buildx-action@v4.4.1
+      - name: Resolve version and check parity
+        id: version
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          test "$VERSION" != "$GITHUB_REF_NAME" || { echo "tag must look like vX.Y.Z, got $GITHUB_REF_NAME"; exit 1; }
+          PKG="$(node -p "require('./package.json').version")"
+          test "$PKG" = "$VERSION" || { echo "package.json ($PKG) != tag ($VERSION)"; exit 1; }
+          grep -q "## \[$VERSION\]" CHANGELOG.md || { echo "CHANGELOG.md has no [$VERSION] section"; exit 1; }
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - name: Log in to Docker Hub
+        run: |
+          set -euo pipefail
+          test -n "${DOCKERHUB_USERNAME:-}" || { echo "missing DOCKERHUB_USERNAME secret"; exit 1; }
+          test -n "${DOCKERHUB_TOKEN:-}" || { echo "missing DOCKERHUB_TOKEN secret"; exit 1; }
+          echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/build-push-action@v7.4.0
+        with:
+          context: .
+          push: true
+          tags: |
+            sdx17/secure-api-gateway:${{ steps.version.outputs.version }}
+            sdx17/secure-api-gateway:latest

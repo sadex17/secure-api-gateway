@@ -4,12 +4,13 @@ A configurable API gateway that sits between clients and backend services:
 reverse-proxy routing with JWT / API-key auth, Redis-backed rate limiting,
 and secure defaults — built on Node.js LTS + TypeScript.
 
-> **Status: Phase 10 — CI and DevSecOps.** The gateway code exists and runs:
-> reverse-proxy routing with SSRF guards, JWT and API-key auth, Redis-backed
-> rate limiting, IP controls, CORS, structured logging, and `/health` +
-> `/ready` endpoints — with Vitest suites, Docker + Compose, and GitHub
-> Actions CI. See `docs/roadmap.md` for the phased plan (Phases 0–11) and
-> what remains before a versioned release.
+> **Status: Released `v1.0.0`.** The gateway is implemented, tested, and
+> published as `sdx17/secure-api-gateway:1.0.0` (plus `latest`, same digest).
+> Reverse-proxy routing with SSRF guards, JWT and API-key auth, Redis-backed
+> rate limiting, IP controls, CORS, structured logging, `/health` + `/ready`,
+> Vitest suites, Docker + Compose, and GitHub Actions CI. See
+> `docs/release.md` for the pull-and-run guide and `docs/roadmap.md` for the
+> phased history (Phases 0–11).
 
 ## What it does
 
@@ -58,6 +59,20 @@ curl localhost:3000/ready
 curl localhost:3000/api/hello   # proxied to the stub
 docker compose down             # SIGTERM → graceful drain, then stop
 ```
+
+Or run the published image (no build needed — see `docs/release.md`):
+
+```bash
+docker pull sdx17/secure-api-gateway:1.0.0
+cp .env.example .env   # never commit .env; fill in real values
+docker run -d --name gateway -p 3000:3000 --env-file .env sdx17/secure-api-gateway:1.0.0
+curl localhost:3000/health
+curl localhost:3000/ready
+docker stop gateway   # graceful drain, exit code 0
+```
+
+Tags: `1.0.0` is canonical (matches git tag `v1.0.0`, `CHANGELOG.md`, and
+`package.json`); `latest` is the same digest, convenience only.
 
 Image notes: multi-stage `node:22-bookworm-slim`, non-root user, no
 secrets in layers, `/health` healthcheck — see
@@ -114,3 +129,4 @@ before code reads it.
 - Roadmap: `docs/roadmap.md`
 - Architecture: `docs/architecture.md`
 - Decisions: `docs/architecture-decisions/`
+- Release runbook: `docs/release.md`
